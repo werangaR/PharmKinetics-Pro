@@ -1,0 +1,2830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PharmKinetics Pro — Drug Release & Dissolution Kinetics Simulator</title>
+
+  <!-- Google Fonts for Typography Customization -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['Courier New', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- React 18 & Babel Standalone via CDN -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.7); }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { opacity: 0.7; }
+    svg text { user-select: none; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useRef, useEffect, useCallback } = React;
+
+    // ========================================================================
+    // 1. LITERATURE PRESETS, INSTRUMENTS & DOSAGE GEOMETRIES
+    // ========================================================================
+    const INSTRUMENTS = {
+      uvvis: { label: 'UV-Vis Spectrophotometry', defaultUnit: 'Absorbance (AU)', options: ['Absorbance (AU)', 'Transmittance (%)'] },
+      hplc:  { label: 'HPLC / UPLC', defaultUnit: 'Peak Area (mAU·s)', options: ['Peak Area (mAU·s)', 'Peak Height (mAU)', 'Area Ratio'] },
+      lcms:  { label: 'LC-MS / GC-MS', defaultUnit: 'Peak Area Ratio', options: ['Peak Area Ratio', 'Intensity (cps)', 'TIC Area'] },
+      ftir:  { label: 'FTIR Spectroscopy', defaultUnit: 'Band Absorbance (AU)', options: ['Band Absorbance (AU)', 'Band Area (a.u.)'] },
+      fluor: { label: 'Fluorescence Spectroscopy', defaultUnit: 'Intensity (RFU)', options: ['Intensity (RFU)', 'Quantum Yield Ratio'] }
+    };
+
+    const CONC_TO_UG_ML = { 'ug/mL': 1, 'ng/mL': 0.001, 'mg/mL': 1000 };
+    const MASS_TO_UG    = { 'mg': 1000, 'ug': 1, 'ng': 0.001 };
+
+    const FONT_OPTIONS = [
+      { label: 'Inter (Modern Sans)', value: "'Inter', system-ui, sans-serif" },
+      { label: 'Roboto (Clean Sans)', value: "'Roboto', Arial, sans-serif" },
+      { label: 'Arial (Publication Sans)', value: "Arial, Helvetica, sans-serif" },
+      { label: 'Times New Roman (Journal)', value: "'Times New Roman', Times, serif" },
+      { label: 'Georgia (Editorial Serif)', value: "Georgia, serif" },
+      { label: 'Courier New (Monospace)', value: "'Courier New', Courier, monospace" }
+    ];
+
+    const GEOMETRY_RULES = {
+      sphere: {
+        label: 'Sphere (Nanoparticles / Microspheres / Liposomes)',
+        shortName: 'Spherical',
+        fickian: 0.43,
+        caseII: 0.85,
+        psM: 0.43,
+        hopfN: 3
+      },
+      cylinder: {
+        label: 'Cylinder (Rod Implants / Cylindrical Tablets / Fibers)',
+        shortName: 'Cylindrical',
+        fickian: 0.45,
+        caseII: 0.89,
+        psM: 0.45,
+        hopfN: 2
+      },
+      film: {
+        label: 'Thin Film / Slab (Transdermal Patches / Wafers)',
+        shortName: 'Planar Thin-Film',
+        fickian: 0.50,
+        caseII: 1.00,
+        psM: 0.50,
+        hopfN: 1
+      },
+      hemisphere: {
+        label: 'Hemisphere / Dome (Erodible Matrix Plugs)',
+        shortName: 'Hemispherical',
+        fickian: 0.44,
+        caseII: 0.87,
+        psM: 0.44,
+        hopfN: 3
+      },
+      hollowCylinder: {
+        label: 'Hollow Cylinder / Tube (Coated Stents / Reservoir Tubes)',
+        shortName: 'Hollow Cylindrical',
+        fickian: 0.45,
+        caseII: 0.89,
+        psM: 0.45,
+        hopfN: 2
+      },
+      polydisperse: {
+        label: 'Polydisperse / Irregular Particles (Granules / Milled Powders)',
+        shortName: 'Polydisperse Particulate',
+        fickian: 0.43,
+        caseII: 0.85,
+        psM: 0.43,
+        hopfN: 3
+      },
+      hydrogel: {
+        label: 'Hydrogel / Swellable 3D Network (Crosslinked Gels / Nanogels)',
+        shortName: 'Swellable Hydrogel',
+        fickian: 0.50,
+        caseII: 1.00,
+        psM: 0.50,
+        hopfN: 1
+      },
+      coreShell: {
+        label: 'Core-Shell / Liposomal Bilayer (LNPs / Vesicles / Coated Pellets)',
+        shortName: 'Core-Shell / Bilayer',
+        fickian: 0.43,
+        caseII: 0.85,
+        psM: 0.43,
+        hopfN: 3
+      }
+    };
+
+    const ADDITIONAL_MODEL_DEFS = [
+      { id: 'hixsonCrowell', label: 'Hixson-Crowell (Cube-Root Surface Erosion)' },
+      { id: 'weibull',       label: 'Weibull Dissolution (Shape β & Scale α)' },
+      { id: 'peppasSahlin',  label: 'Peppas-Sahlin (Diffusion k1 vs. Erosion k2)' },
+      { id: 'bakerLonsdale', label: 'Baker-Lonsdale (Spherical Matrix Diffusion)' },
+      { id: 'hopfenberg',    label: 'Hopfenberg (Heterogeneous Surface Erosion)' },
+      { id: 'gompertz',      label: 'Gompertz (Asymmetric Sigmoidal Dissolution)' },
+      { id: 'logistic',      label: 'Logistic (Symmetric Sigmoidal Dissolution)' },
+      { id: 'makoidBanakar', label: 'Makoid-Banakar (Power-Exponential Release)' }
+    ];
+
+    const PRESETS = {
+      plga: {
+        name: 'PLGA Nanoparticles (Anomalous Transport, Triplicate)',
+        instrument: 'uvvis',
+        signalUnit: 'Absorbance (AU)',
+        concUnit: 'ug/mL',
+        forceOrigin: false,
+        calibration: [
+          { conc: '2',  r1: '0.084', r2: '0.086', r3: '0.085' },
+          { conc: '5',  r1: '0.205', r2: '0.209', r3: '0.207' },
+          { conc: '10', r1: '0.412', r2: '0.408', r3: '0.415' },
+          { conc: '20', r1: '0.822', r2: '0.818', r3: '0.826' },
+          { conc: '40', r1: '1.638', r2: '1.645', r3: '1.632' }
+        ],
+        initialMass: '10',
+        massUnit: 'mg',
+        totalVolume: '100',
+        sampleVolume: '2',
+        protocol: 'replaced',
+        timeUnit: 'hours',
+        geometry: 'sphere',
+        numReplicates: 3,
+        release: [
+          { time: '0',   df: '1', reps: ['0.002', '0.002', '0.003', '', '', ''] },
+          { time: '0.5', df: '1', reps: ['0.285', '0.312', '0.268', '', '', ''] },
+          { time: '1',   df: '1', reps: ['0.435', '0.468', '0.410', '', '', ''] },
+          { time: '2',   df: '1', reps: ['0.668', '0.715', '0.635', '', '', ''] },
+          { time: '4',   df: '1', reps: ['1.015', '1.080', '0.962', '', '', ''] },
+          { time: '6',   df: '1', reps: ['1.305', '1.385', '1.240', '', '', ''] },
+          { time: '8',   df: '1', reps: ['1.565', '1.655', '1.490', '', '', ''] },
+          { time: '12',  df: '1', reps: ['1.985', '2.095', '1.895', '', '', ''] },
+          { time: '24',  df: '1', reps: ['2.860', '2.995', '2.740', '', '', ''] },
+          { time: '36',  df: '1', reps: ['3.365', '3.510', '3.240', '', '', ''] },
+          { time: '48',  df: '1', reps: ['3.620', '3.760', '3.495', '', '', ''] }
+        ]
+      },
+      osmotic: {
+        name: 'Osmotic Pump Tablet (Zero-Order Linear Release, HPLC)',
+        instrument: 'hplc',
+        signalUnit: 'Peak Area (mAU·s)',
+        concUnit: 'ug/mL',
+        forceOrigin: false,
+        calibration: [
+          { conc: '5',   r1: '125.4',  r2: '126.1',  r3: '124.8' },
+          { conc: '10',  r1: '250.2',  r2: '249.5',  r3: '251.0' },
+          { conc: '25',  r1: '624.8',  r2: '626.2',  r3: '623.9' },
+          { conc: '50',  r1: '1251.0', r2: '1248.5', r3: '1252.4' },
+          { conc: '100', r1: '2498.6', r2: '2502.1', r3: '2496.8' }
+        ],
+        initialMass: '100',
+        massUnit: 'mg',
+        totalVolume: '900',
+        sampleVolume: '5',
+        protocol: 'replaced',
+        timeUnit: 'hours',
+        geometry: 'cylinder',
+        numReplicates: 3,
+        release: [
+          { time: '0',  df: '1', reps: ['0.0',    '0.0',    '0.0',    '', '', ''] },
+          { time: '1',  df: '1', reps: ['222.5',  '235.0',  '211.0',  '', '', ''] },
+          { time: '2',  df: '1', reps: ['445.0',  '468.2',  '424.5',  '', '', ''] },
+          { time: '4',  df: '1', reps: ['892.4',  '935.0',  '852.0',  '', '', ''] },
+          { time: '6',  df: '1', reps: ['1335.2', '1395.0', '1280.4', '', '', ''] },
+          { time: '8',  df: '1', reps: ['1780.8', '1855.0', '1710.2', '', '', ''] },
+          { time: '10', df: '1', reps: ['2222.5', '2310.0', '2140.8', '', '', ''] },
+          { time: '12', df: '1', reps: ['2664.0', '2755.0', '2575.0', '', '', ''] }
+        ]
+      },
+      sigmoidalWeibull: {
+        name: 'Enteric Coated Pellets (Sigmoidal Weibull Auto-Fit Demo)',
+        instrument: 'uvvis',
+        signalUnit: 'Absorbance (AU)',
+        concUnit: 'ug/mL',
+        forceOrigin: false,
+        calibration: [
+          { conc: '2',  r1: '0.100', r2: '0.102', r3: '0.099' },
+          { conc: '5',  r1: '0.251', r2: '0.249', r3: '0.252' },
+          { conc: '10', r1: '0.501', r2: '0.498', r3: '0.503' },
+          { conc: '20', r1: '1.002', r2: '0.997', r3: '1.004' },
+          { conc: '30', r1: '1.500', r2: '1.496', r3: '1.505' }
+        ],
+        initialMass: '25',
+        massUnit: 'mg',
+        totalVolume: '500',
+        sampleVolume: '5',
+        protocol: 'replaced',
+        timeUnit: 'hours',
+        geometry: 'coreShell',
+        numReplicates: 3,
+        release: [
+          { time: '0',   df: '1', reps: ['0.000', '0.000', '0.000', '', '', ''] },
+          { time: '0.5', df: '1', reps: ['0.045', '0.052', '0.039', '', '', ''] },
+          { time: '1',   df: '1', reps: ['0.145', '0.162', '0.130', '', '', ''] },
+          { time: '1.5', df: '1', reps: ['0.365', '0.398', '0.335', '', '', ''] },
+          { time: '2',   df: '1', reps: ['0.720', '0.775', '0.670', '', '', ''] },
+          { time: '3',   df: '1', reps: ['1.480', '1.565', '1.400', '', '', ''] },
+          { time: '4',   df: '1', reps: ['2.020', '2.115', '1.930', '', '', ''] },
+          { time: '6',   df: '1', reps: ['2.350', '2.435', '2.270', '', '', ''] },
+          { time: '8',   df: '1', reps: ['2.440', '2.515', '2.370', '', '', ''] }
+        ]
+      }
+    };
+
+    // ========================================================================
+    // 2. STATISTICAL, REGRESSION & KINETIC MODELING ENGINE
+    // ========================================================================
+    function computeStats(rawValues) {
+      const nums = rawValues
+        .filter((v) => v !== '' && v !== null && v !== undefined)
+        .map(Number)
+        .filter((n) => Number.isFinite(n));
+      if (nums.length === 0) return { mean: null, sd: 0, rsd: 0, count: 0 };
+      const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+      if (nums.length === 1) return { mean, sd: 0, rsd: 0, count: 1 };
+      const variance = nums.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / (nums.length - 1);
+      const sd = Math.sqrt(variance);
+      const rsd = mean !== 0 ? (sd / Math.abs(mean)) * 100 : 0;
+      return { mean, sd, rsd, count: nums.length };
+    }
+
+    function linearRegression(points, forceOrigin = false) {
+      const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+      const n = valid.length;
+      if (n < 2) return null;
+
+      let slope = 0, intercept = 0;
+      if (forceOrigin) {
+        const sumXY = valid.reduce((a, p) => a + p.x * p.y, 0);
+        const sumXX = valid.reduce((a, p) => a + p.x * p.x, 0);
+        if (sumXX === 0) return null;
+        slope = sumXY / sumXX;
+        intercept = 0;
+      } else {
+        const sumX  = valid.reduce((a, p) => a + p.x, 0);
+        const sumY  = valid.reduce((a, p) => a + p.y, 0);
+        const sumXY = valid.reduce((a, p) => a + p.x * p.y, 0);
+        const sumXX = valid.reduce((a, p) => a + p.x * p.x, 0);
+        const denom = n * sumXX - sumX * sumX;
+        if (Math.abs(denom) < 1e-15) return null;
+        slope = (n * sumXY - sumX * sumY) / denom;
+        intercept = (sumY - slope * sumX) / n;
+      }
+
+      const meanY = valid.reduce((a, p) => a + p.y, 0) / n;
+      let ssTot = 0, ssRes = 0;
+      valid.forEach((p) => {
+        const yPred = slope * p.x + intercept;
+        ssRes += Math.pow(p.y - yPred, 2);
+        ssTot += forceOrigin ? Math.pow(p.y, 2) : Math.pow(p.y - meanY, 2);
+      });
+
+      const r2 = ssTot > 0 ? Math.max(0, 1 - ssRes / ssTot) : 1;
+      const pParams = forceOrigin ? 1 : 2;
+      const df = n - pParams;
+      const adjR2 = df > 0 && n > 1 ? 1 - ((1 - r2) * (n - 1)) / df : r2;
+      const syx = df > 0 ? Math.sqrt(ssRes / df) : 0;
+      const rmse = Math.sqrt(ssRes / n);
+
+      const meanX = valid.reduce((a, p) => a + p.x, 0) / n;
+      let numR = 0, denX = 0, denY = 0;
+      valid.forEach((p) => {
+        numR += (p.x - meanX) * (p.y - meanY);
+        denX += Math.pow(p.x - meanX, 2);
+        denY += Math.pow(p.y - meanY, 2);
+      });
+      const pearsonR = denX > 0 && denY > 0 ? numR / Math.sqrt(denX * denY) : 1;
+
+      const lod = Math.abs(slope) > 0 ? (3.3 * syx) / Math.abs(slope) : 0;
+      const loq = Math.abs(slope) > 0 ? (10 * syx) / Math.abs(slope) : 0;
+
+      return { slope, intercept, r2, adjR2, pearsonR, syx, rmse, lod, loq, n, forceOrigin };
+    }
+
+    function twoVarNoInterceptRegression(rows) {
+      const n = rows.length;
+      if (n < 3) return null;
+      let s11 = 0, s12 = 0, s22 = 0, s1y = 0, s2y = 0;
+      rows.forEach(({ x1, x2, y }) => {
+        s11 += x1 * x1; s12 += x1 * x2; s22 += x2 * x2;
+        s1y += x1 * y;  s2y += x2 * y;
+      });
+      const det = s11 * s22 - s12 * s12;
+      if (Math.abs(det) < 1e-15) return null;
+      const b1 = (s1y * s22 - s2y * s12) / det;
+      const b2 = (s11 * s2y - s12 * s1y) / det;
+
+      const meanY = rows.reduce((a, r) => a + r.y, 0) / n;
+      let ssTot = 0, ssRes = 0;
+      rows.forEach(({ x1, x2, y }) => {
+        const yPred = b1 * x1 + b2 * x2;
+        ssRes += Math.pow(y - yPred, 2);
+        ssTot += Math.pow(y - meanY, 2);
+      });
+      const r2 = ssTot > 0 ? Math.max(0, 1 - ssRes / ssTot) : 1;
+      const adjR2 = n > 2 ? 1 - ((1 - r2) * (n - 1)) / (n - 2) : r2;
+      const rmse = Math.sqrt(ssRes / n);
+      const aic = ssRes > 1e-12 ? n * Math.log(ssRes / n) + 4 : -999;
+      return { b1, b2, r2, adjR2, rmse, aic };
+    }
+
+    function qtSpaceMetrics(pairs, numParams) {
+      const valid = pairs.filter((p) => Number.isFinite(p.actual) && Number.isFinite(p.pred));
+      const n = valid.length;
+      if (n <= numParams) return { r2Qt: 0, adjR2Qt: 0, rmse: 0, aic: Infinity };
+      const meanY = valid.reduce((a, p) => a + p.actual, 0) / n;
+      let ssTot = 0, ssRes = 0;
+      valid.forEach((p) => {
+        ssRes += Math.pow(p.actual - p.pred, 2);
+        ssTot += Math.pow(p.actual - meanY, 2);
+      });
+      const r2Qt = ssTot > 0 ? Math.max(0, 1 - ssRes / ssTot) : 1;
+      const adjR2Qt = 1 - ((1 - r2Qt) * (n - 1)) / (n - numParams);
+      const rmse = Math.sqrt(ssRes / n);
+      const aic = ssRes > 1e-12 ? n * Math.log(ssRes / n) + 2 * numParams : -999;
+      return { r2Qt, adjR2Qt, rmse, aic };
+    }
+
+    /**
+     * Fits all 12 pharmaceutical dissolution kinetics models (4 Core + 8 Additional)
+     * with analytical error propagation (errY) from replicate release SDs.
+     */
+    function fitAll12KineticModels(releaseSeries, timeUnit, geometry) {
+      // releaseSeries: [{ time, cumPct, sdPct }]
+      const clean = releaseSeries
+        .filter((d) => Number.isFinite(d.time) && Number.isFinite(d.cumPct) && d.time >= 0)
+        .sort((a, b) => a.time - b.time);
+
+      if (clean.length < 3) return {};
+
+      const models = {};
+      const geom = GEOMETRY_RULES[geometry] || GEOMETRY_RULES.sphere;
+
+      // ----------------------------------------------------------------------
+      // CORE 1: ZERO-ORDER KINETICS (Qt = Q0 + k0 * t)
+      // ----------------------------------------------------------------------
+      {
+        const pts = clean.map((d) => ({ x: d.time, y: d.cumPct, errY: d.sdPct || 0 }));
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: reg.slope * t + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(clean.map((d) => ({ actual: d.cumPct, pred: reg.slope * d.time + reg.intercept })), 2);
+          models.zeroOrder = {
+            id: 'zeroOrder',
+            category: 'core',
+            name: 'Zero-Order Kinetics',
+            equationFormula: 'Qt = Q₀ + k₀·t',
+            fittedEq: `Qt = ${reg.slope.toFixed(4)}·t ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(2)}`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: 'Cumulative Release (%)',
+            points: pts,
+            curve,
+            rateText: `k₀ = ${reg.slope.toFixed(4)} %·${timeUnit}⁻¹`,
+            expText: `Q₀ = ${reg.intercept.toFixed(2)}%`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // CORE 2: FIRST-ORDER KINETICS (ln(100 - Qt) = ln(100) - k1 * t)
+      // Error propagation: Y = ln(100 - Q) => dY/dQ = -1 / (100 - Q)
+      // ----------------------------------------------------------------------
+      {
+        const validFO = clean.filter((d) => d.cumPct < 99.5);
+        const pts = validFO.map((d) => {
+          const rem = Math.max(0.5, 100 - d.cumPct);
+          return {
+            x: d.time,
+            y: Math.log(rem),
+            errY: (d.sdPct || 0) / rem
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const k1 = -reg.slope;
+          const c0 = Math.exp(reg.intercept);
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: reg.slope * t + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validFO.map((d) => ({ actual: d.cumPct, pred: 100 - c0 * Math.exp(-k1 * d.time) })), 2);
+          const tHalf = k1 > 0 ? (0.69315 / k1).toFixed(2) : 'N/A';
+          models.firstOrder = {
+            id: 'firstOrder',
+            category: 'core',
+            name: 'First-Order Kinetics',
+            equationFormula: 'ln(100 − Qt) = ln(100) − k₁·t',
+            fittedEq: `ln(100−Qt) = ${reg.intercept.toFixed(3)} ${reg.slope >= 0 ? '+' : '-'} ${Math.abs(reg.slope).toFixed(4)}·t`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: 'ln(100 − Qt)',
+            points: pts,
+            curve,
+            rateText: `k₁ = ${k1.toFixed(4)} ${timeUnit}⁻¹`,
+            expText: `t₁/₂ = ${tHalf} ${timeUnit}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // CORE 3: HIGUCHI DIFFUSION MODEL (Qt = kH * sqrt(t))
+      // ----------------------------------------------------------------------
+      {
+        const pts = clean.map((d) => ({ x: Math.sqrt(d.time), y: d.cumPct, errY: d.sdPct || 0 }));
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const maxX = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const sqT = (maxX * i) / 50;
+            return { x: sqT, y: reg.slope * sqT + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(clean.map((d) => ({ actual: d.cumPct, pred: reg.slope * Math.sqrt(d.time) + reg.intercept })), 2);
+          models.higuchi = {
+            id: 'higuchi',
+            category: 'core',
+            name: 'Higuchi Diffusion Model',
+            equationFormula: 'Qt = kH · √t',
+            fittedEq: `Qt = ${reg.slope.toFixed(4)}·√t ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(2)}`,
+            xLabel: `Square Root of Time (√${timeUnit})`,
+            yLabel: 'Cumulative Release (%)',
+            points: pts,
+            curve,
+            rateText: `kH = ${reg.slope.toFixed(4)} %·${timeUnit}⁻¹/²`,
+            expText: `Intercept = ${reg.intercept.toFixed(2)}%`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // CORE 4: KORSMEYER-PEPPAS (log10(Qt) = log10(kKP) + n * log10(t), Qt <= 60%)
+      // Error propagation: Y = log10(Q) => dY/dQ = 1 / (Q * ln(10))
+      // ----------------------------------------------------------------------
+      {
+        let subset = clean.filter((d) => d.time > 0 && d.cumPct > 0 && d.cumPct <= 60.5);
+        let fallback = false;
+        if (subset.length < 2) {
+          subset = clean.filter((d) => d.time > 0 && d.cumPct > 0).slice(0, 3);
+          fallback = true;
+        }
+        const pts = subset.map((d) => ({
+          x: Math.log10(d.time),
+          y: Math.log10(d.cumPct),
+          errY: (d.sdPct || 0) / (Math.max(0.1, d.cumPct) * Math.LN10)
+        }));
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const nExp = reg.slope;
+          const kKP = Math.pow(10, reg.intercept);
+          const minX = Math.min(...pts.map((p) => p.x));
+          const maxX = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const lx = minX + ((maxX - minX) * i) / 50;
+            return { x: lx, y: reg.slope * lx + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(subset.map((d) => ({ actual: d.cumPct, pred: kKP * Math.pow(d.time, nExp) })), 2);
+
+          let mech = 'Fickian Diffusion';
+          if (nExp > geom.fickian && nExp < geom.caseII) mech = 'Anomalous (Non-Fickian)';
+          else if (Math.abs(nExp - geom.caseII) <= 0.03) mech = 'Case-II Transport';
+          else if (nExp > geom.caseII + 0.03) mech = 'Super Case-II';
+
+          models.korsmeyerPeppas = {
+            id: 'korsmeyerPeppas',
+            category: 'core',
+            name: 'Korsmeyer-Peppas Model',
+            equationFormula: 'log₁₀(Qt) = log₁₀(kKP) + n·log₁₀(t)',
+            fittedEq: `log₁₀(Qt) = ${nExp.toFixed(4)}·log₁₀(t) ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(3)}`,
+            xLabel: `log₁₀ Time (${timeUnit})`,
+            yLabel: 'log₁₀ Cumulative Release (%)',
+            points: pts,
+            curve,
+            rateText: `kKP = ${kKP.toFixed(4)} %·${timeUnit}⁻ⁿ`,
+            expText: `n = ${nExp.toFixed(4)} (${mech})`,
+            nExp,
+            mech,
+            badge: fallback
+              ? `Note: <2 points ≤ 60%; used earliest ${subset.length} points`
+              : `Strictly fitted to ${subset.length} points with Qt ≤ 60%`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 5: HIXSON-CROWELL CUBE-ROOT MODEL (100^(1/3) - (100 - Qt)^(1/3) = kHC * t)
+      // Error propagation: dY/dQ = (1/3) * (100 - Q)^(-2/3)
+      // ----------------------------------------------------------------------
+      {
+        const validHC = clean.filter((d) => d.cumPct <= 100);
+        const pts = validHC.map((d) => {
+          const rem = Math.max(0.1, 100 - d.cumPct);
+          return {
+            x: d.time,
+            y: Math.cbrt(100) - Math.cbrt(Math.max(0, 100 - d.cumPct)),
+            errY: ((d.sdPct || 0) / 3) * Math.pow(rem, -2 / 3)
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: reg.slope * t + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validHC.map((d) => {
+            const rem = Math.max(0, Math.cbrt(100) - (reg.slope * d.time + reg.intercept));
+            return { actual: d.cumPct, pred: 100 - Math.pow(rem, 3) };
+          }), 2);
+          models.hixsonCrowell = {
+            id: 'hixsonCrowell',
+            category: 'additional',
+            name: 'Hixson-Crowell Cube-Root',
+            equationFormula: '100¹/³ − (100 − Qt)¹/³ = kHC·t',
+            fittedEq: `ΔW¹/³ = ${reg.slope.toFixed(5)}·t ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(4)}`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: '100¹/³ − (100 − Qt)¹/³',
+            points: pts,
+            curve,
+            rateText: `kHC = ${reg.slope.toFixed(5)} %¹/³·${timeUnit}⁻¹`,
+            expText: `Intercept = ${reg.intercept.toFixed(4)}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 6: WEIBULL DISSOLUTION MODEL (ln(-ln(1 - Qt/100)) = beta * ln(t) - ln(alpha))
+      // Error propagation: Y = ln(-ln(1 - f)) => dY/df = 1 / ((1 - f) * (-ln(1 - f)))
+      // ----------------------------------------------------------------------
+      {
+        const validW = clean.filter((d) => d.time > 0 && d.cumPct > 0.1 && d.cumPct < 99.5);
+        const pts = validW.map((d) => {
+          const f = d.cumPct / 100;
+          const sdF = (d.sdPct || 0) / 100;
+          const u = -Math.log(1 - f);
+          const deriv = 1 / ((1 - f) * Math.max(1e-4, u));
+          return {
+            x: Math.log(d.time),
+            y: Math.log(u),
+            errY: sdF * deriv
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const beta = reg.slope;
+          const alpha = Math.exp(-reg.intercept);
+          const td = Math.pow(alpha, 1 / beta);
+          const minX = Math.min(...pts.map((p) => p.x));
+          const maxX = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const lx = minX + ((maxX - minX) * i) / 50;
+            return { x: lx, y: reg.slope * lx + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validW.map((d) => ({
+            actual: d.cumPct,
+            pred: 100 * (1 - Math.exp(-Math.pow(d.time, beta) / alpha))
+          })), 2);
+          models.weibull = {
+            id: 'weibull',
+            category: 'additional',
+            name: 'Weibull Dissolution Model',
+            equationFormula: 'ln[−ln(1 − Qt/100)] = β·ln(t) − ln(α)',
+            fittedEq: `Y_W = ${beta.toFixed(4)}·ln(t) ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(3)}`,
+            xLabel: `ln Time (${timeUnit})`,
+            yLabel: 'ln[−ln(1 − Qt/100)]',
+            points: pts,
+            curve,
+            rateText: `α = ${alpha.toFixed(2)} | Td = ${td.toFixed(2)} ${timeUnit}`,
+            expText: `β = ${beta.toFixed(4)}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 7: PEPPAS-SAHLIN MODEL (Qt = k1 * t^m + k2 * t^(2m))
+      // ----------------------------------------------------------------------
+      {
+        const m = geom.psM;
+        const rows = clean.map((d) => ({
+          x1: Math.pow(d.time, m),
+          x2: Math.pow(d.time, 2 * m),
+          y: d.cumPct
+        }));
+        const regPS = twoVarNoInterceptRegression(rows);
+        if (regPS) {
+          const pts = clean.map((d) => ({ x: d.time, y: d.cumPct, errY: d.sdPct || 0 }));
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: regPS.b1 * Math.pow(t, m) + regPS.b2 * Math.pow(t, 2 * m) };
+          });
+          const midT = maxT * 0.5;
+          const F_part = Math.abs(regPS.b1 * Math.pow(midT, m));
+          const R_part = Math.abs(regPS.b2 * Math.pow(midT, 2 * m));
+          const rfRatio = F_part > 0 ? (R_part / F_part).toFixed(3) : 'N/A';
+
+          models.peppasSahlin = {
+            id: 'peppasSahlin',
+            category: 'additional',
+            name: 'Peppas-Sahlin Model',
+            equationFormula: `Qt = k₁·tᵐ + k₂·t²ᵐ (m = ${m})`,
+            fittedEq: `Qt = ${regPS.b1.toFixed(3)}·t^${m} ${regPS.b2 >= 0 ? '+' : '-'} ${Math.abs(regPS.b2).toFixed(4)}·t^${(2 * m).toFixed(2)}`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: 'Cumulative Release (%)',
+            points: pts,
+            curve,
+            rateText: `k₁ = ${regPS.b1.toFixed(3)}, k₂ = ${regPS.b2.toFixed(4)}`,
+            expText: `R/F (mid-t) = ${rfRatio}`,
+            r2: regPS.r2,
+            adjR2: regPS.adjR2,
+            rmse: regPS.rmse,
+            aic: regPS.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 8: BAKER-LONSDALE SPHERICAL MODEL (1.5*[1 - (1 - F)^(2/3)] - F = kBL * t)
+      // Error propagation: dY/dF = (1 - F)^(-1/3) - 1
+      // ----------------------------------------------------------------------
+      {
+        const validBL = clean.filter((d) => d.cumPct <= 100);
+        const pts = validBL.map((d) => {
+          const f = Math.min(0.995, Math.max(0, d.cumPct / 100));
+          const sdF = (d.sdPct || 0) / 100;
+          const deriv = Math.abs(Math.pow(1 - f, -1 / 3) - 1);
+          return {
+            x: d.time,
+            y: 1.5 * (1 - Math.pow(1 - f, 2 / 3)) - f,
+            errY: sdF * deriv
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: reg.slope * t + reg.intercept };
+          });
+          models.bakerLonsdale = {
+            id: 'bakerLonsdale',
+            category: 'additional',
+            name: 'Baker-Lonsdale Spherical',
+            equationFormula: '1.5·[1 − (1 − F)²/³] − F = kBL·t',
+            fittedEq: `Y_BL = ${reg.slope.toExponential(3)}·t ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(4)}`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: '1.5·[1 − (1 − F)²/³] − F',
+            points: pts,
+            curve,
+            rateText: `kBL = ${reg.slope.toExponential(4)} ${timeUnit}⁻¹`,
+            expText: `Intercept = ${reg.intercept.toFixed(4)}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: reg.rmse,
+            aic: reg.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 9: HOPFENBERG HETEROGENEOUS EROSION MODEL (1 - (1 - F)^(1/n) = kHF * t)
+      // Error propagation: dY/dF = (1/n) * (1 - F)^(1/n - 1)
+      // ----------------------------------------------------------------------
+      {
+        const nShape = geom.hopfN;
+        const validHF = clean.filter((d) => d.cumPct <= 100);
+        const pts = validHF.map((d) => {
+          const f = Math.min(0.995, Math.max(0, d.cumPct / 100));
+          const sdF = (d.sdPct || 0) / 100;
+          const deriv = (1 / nShape) * Math.pow(1 - f, 1 / nShape - 1);
+          return {
+            x: d.time,
+            y: 1 - Math.pow(1 - f, 1 / nShape),
+            errY: sdF * deriv
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const maxT = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const t = (maxT * i) / 50;
+            return { x: t, y: reg.slope * t + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validHF.map((d) => {
+            const yPred = Math.min(1, Math.max(0, reg.slope * d.time + reg.intercept));
+            return { actual: d.cumPct, pred: 100 * (1 - Math.pow(1 - yPred, nShape)) };
+          }), 2);
+          models.hopfenberg = {
+            id: 'hopfenberg',
+            category: 'additional',
+            name: 'Hopfenberg Surface Erosion',
+            equationFormula: `1 − (1 − F)^(1/${nShape}) = kHF·t (n=${nShape})`,
+            fittedEq: `Y_HF = ${reg.slope.toFixed(5)}·t ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(4)}`,
+            xLabel: `Time (${timeUnit})`,
+            yLabel: `1 − (1 − F)^(1/${nShape})`,
+            points: pts,
+            curve,
+            rateText: `kHF = ${reg.slope.toFixed(5)} ${timeUnit}⁻¹`,
+            expText: `Shape Factor n = ${nShape}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 10: GOMPERTZ ASYMMETRIC SIGMOIDAL MODEL (-ln(-ln(F)) = -alpha + beta * log10(t))
+      // Error propagation: Y = -ln(-ln(f)) => dY/df = 1 / (f * (-ln(f)))
+      // ----------------------------------------------------------------------
+      {
+        const validG = clean.filter((d) => d.time > 0 && d.cumPct > 0.2 && d.cumPct < 99.5);
+        const pts = validG.map((d) => {
+          const f = d.cumPct / 100;
+          const sdF = (d.sdPct || 0) / 100;
+          const u = -Math.log(f);
+          const deriv = 1 / (f * Math.max(1e-4, u));
+          return {
+            x: Math.log10(d.time),
+            y: -Math.log(u),
+            errY: sdF * deriv
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const beta = reg.slope;
+          const alpha = -reg.intercept;
+          const minX = Math.min(...pts.map((p) => p.x));
+          const maxX = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const lx = minX + ((maxX - minX) * i) / 50;
+            return { x: lx, y: reg.slope * lx + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validG.map((d) => {
+            const predF = Math.exp(-Math.exp(alpha - beta * Math.log10(d.time)));
+            return { actual: d.cumPct, pred: 100 * predF };
+          }), 2);
+          models.gompertz = {
+            id: 'gompertz',
+            category: 'additional',
+            name: 'Gompertz Sigmoidal Model',
+            equationFormula: '−ln[−ln(F)] = −α + β·log₁₀(t)',
+            fittedEq: `Y_G = ${beta.toFixed(4)}·log₁₀(t) ${reg.intercept >= 0 ? '+' : '-'} ${Math.abs(reg.intercept).toFixed(3)}`,
+            xLabel: `log₁₀ Time (${timeUnit})`,
+            yLabel: '−ln[−ln(Qt/100)]',
+            points: pts,
+            curve,
+            rateText: `β (Dissolution Rate) = ${beta.toFixed(4)}`,
+            expText: `α (Undissolved Scale) = ${alpha.toFixed(4)}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 11: LOGISTIC SYMMETRIC SIGMOIDAL MODEL (ln(F / (1 - F)) = alpha + beta * log10(t))
+      // Error propagation: dY/df = 1 / (f * (1 - f))
+      // ----------------------------------------------------------------------
+      {
+        const validL = clean.filter((d) => d.time > 0 && d.cumPct > 0.2 && d.cumPct < 99.5);
+        const pts = validL.map((d) => {
+          const f = d.cumPct / 100;
+          const sdF = (d.sdPct || 0) / 100;
+          const deriv = 1 / Math.max(1e-4, f * (1 - f));
+          return {
+            x: Math.log10(d.time),
+            y: Math.log(f / (1 - f)),
+            errY: sdF * deriv
+          };
+        });
+        const reg = linearRegression(pts, false);
+        if (reg) {
+          const beta = reg.slope;
+          const alpha = reg.intercept;
+          const minX = Math.min(...pts.map((p) => p.x));
+          const maxX = Math.max(...pts.map((p) => p.x));
+          const curve = Array.from({ length: 51 }, (_, i) => {
+            const lx = minX + ((maxX - minX) * i) / 50;
+            return { x: lx, y: reg.slope * lx + reg.intercept };
+          });
+          const mQt = qtSpaceMetrics(validL.map((d) => {
+            const z = alpha + beta * Math.log10(d.time);
+            return { actual: d.cumPct, pred: 100 / (1 + Math.exp(-z)) };
+          }), 2);
+          models.logistic = {
+            id: 'logistic',
+            category: 'additional',
+            name: 'Logistic Sigmoidal Model',
+            equationFormula: 'ln[F / (1 − F)] = α + β·log₁₀(t)',
+            fittedEq: `logit(F) = ${beta.toFixed(4)}·log₁₀(t) ${alpha >= 0 ? '+' : '-'} ${Math.abs(alpha).toFixed(3)}`,
+            xLabel: `log₁₀ Time (${timeUnit})`,
+            yLabel: 'ln[F / (1 − F)]',
+            points: pts,
+            curve,
+            rateText: `β (Slope Factor) = ${beta.toFixed(4)}`,
+            expText: `α (Location) = ${alpha.toFixed(4)}`,
+            r2: reg.r2,
+            adjR2: reg.adjR2,
+            rmse: mQt.rmse,
+            aic: mQt.aic
+          };
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ADD 12: MAKOID-BANAKAR EMPIRICAL MODEL (Qt = kMB * t^n * exp(-c * t))
+      // Linearized: ln(Qt) = ln(kMB) + n * ln(t) - c * t
+      // ----------------------------------------------------------------------
+      {
+        const validMB = clean.filter((d) => d.time > 0 && d.cumPct > 0);
+        if (validMB.length >= 4) {
+          // Grid-search c >= 0 to optimize linear fit of ln(Qt) + c*t = ln(kMB) + n*ln(t)
+          const maxT = Math.max(...validMB.map((d) => d.time));
+          let bestC = 0, bestReg = null, bestR2 = -Infinity;
+          for (let step = 0; step <= 100; step++) {
+            const cCand = (step / 100) * (2.5 / Math.max(0.1, maxT));
+            const candPts = validMB.map((d) => ({
+              x: Math.log(d.time),
+              y: Math.log(d.cumPct) + cCand * d.time
+            }));
+            const rCand = linearRegression(candPts, false);
+            if (rCand && rCand.r2 > bestR2) {
+              bestR2 = rCand.r2;
+              bestC = cCand;
+              bestReg = rCand;
+            }
+          }
+          if (bestReg) {
+            const kMB = Math.exp(bestReg.intercept);
+            const nMB = bestReg.slope;
+            const pts = validMB.map((d) => ({
+              x: Math.log(d.time),
+              y: Math.log(d.cumPct) + bestC * d.time,
+              errY: (d.sdPct || 0) / Math.max(0.1, d.cumPct)
+            }));
+            const minX = Math.min(...pts.map((p) => p.x));
+            const maxX = Math.max(...pts.map((p) => p.x));
+            const curve = Array.from({ length: 51 }, (_, i) => {
+              const lx = minX + ((maxX - minX) * i) / 50;
+              return { x: lx, y: bestReg.slope * lx + bestReg.intercept };
+            });
+            const mQt = qtSpaceMetrics(validMB.map((d) => ({
+              actual: d.cumPct,
+              pred: kMB * Math.pow(d.time, nMB) * Math.exp(-bestC * d.time)
+            })), 3);
+            models.makoidBanakar = {
+              id: 'makoidBanakar',
+              category: 'additional',
+              name: 'Makoid-Banakar Model',
+              equationFormula: 'Qt = kMB · tⁿ · exp(−c·t)',
+              fittedEq: `ln(Qt)+${bestC.toFixed(4)}t = ${nMB.toFixed(3)}·ln(t) ${bestReg.intercept >= 0 ? '+' : '-'} ${Math.abs(bestReg.intercept).toFixed(3)}`,
+              xLabel: `ln Time (${timeUnit})`,
+              yLabel: 'ln(Qt) + c·t',
+              points: pts,
+              curve,
+              rateText: `kMB = ${kMB.toFixed(3)}, c = ${bestC.toFixed(4)}`,
+              expText: `n = ${nMB.toFixed(4)}`,
+              r2: bestReg.r2,
+              adjR2: bestReg.adjR2,
+              rmse: mQt.rmse,
+              aic: mQt.aic
+            };
+          }
+        }
+      }
+
+      return models;
+    }
+
+    // ========================================================================
+    // 3. PUBLICATION FIGURE COMPONENT (WITH INLINE ERROR BARS CHECKBOX + DPI EXPORT)
+    // ========================================================================
+    const PublicationChart = ({
+      chartId,
+      defaultTitle,
+      defaultXLabel,
+      defaultYLabel,
+      points,
+      linePoints,
+      annotations = [],
+      darkMode,
+      defaultPointColor = '#4f46e5',
+      defaultLineColor = '#10b981',
+      externalShowErrorBars,
+      onToggleErrorBars,
+      onToast
+    }) => {
+      const [showCustomizer, setShowCustomizer] = useState(false);
+      const [cfg, setCfg] = useState({
+        title: defaultTitle,
+        xLabel: defaultXLabel,
+        yLabel: defaultYLabel,
+        pointColor: defaultPointColor,
+        lineColor: defaultLineColor,
+        lineWidth: 2.5,
+        fontFamily: 'Arial, Helvetica, sans-serif',
+        fontSize: 12,
+        showErrorBars: true,
+        showDataLabels: false,
+        exportScale: 3
+      });
+
+      // Sync labels when units or model change externally
+      useEffect(() => {
+        setCfg((prev) => ({
+          ...prev,
+          title: defaultTitle,
+          xLabel: defaultXLabel,
+          yLabel: defaultYLabel
+        }));
+      }, [defaultTitle, defaultXLabel, defaultYLabel]);
+
+      // Sync with external global error-bar toggle if provided
+      useEffect(() => {
+        if (typeof externalShowErrorBars === 'boolean') {
+          setCfg((prev) => ({ ...prev, showErrorBars: externalShowErrorBars }));
+        }
+      }, [externalShowErrorBars]);
+
+      const handleErrorBarCheckbox = (checked) => {
+        setCfg((prev) => ({ ...prev, showErrorBars: checked }));
+        if (onToggleErrorBars) onToggleErrorBars(checked);
+      };
+
+      const escapeXml = (str) =>
+        String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+
+      const buildSVGString = useCallback(
+        (exportMode = null) => {
+          const W = 620;
+          const H = 365;
+          const margin = { top: 48, right: 28, bottom: 56, left: 72 };
+          const plotW = W - margin.left - margin.right;
+          const plotH = H - margin.top - margin.bottom;
+
+          const isDark = exportMode ? exportMode === 'dark' : darkMode;
+          const isTransparent = exportMode === 'transparent';
+
+          const bgFill = isTransparent ? 'none' : isDark ? '#0f172a' : '#ffffff';
+          const textFill = isDark ? '#f1f5f9' : '#0f172a';
+          const subFill = isDark ? '#94a3b8' : '#475569';
+          const axisStroke = isDark ? '#64748b' : '#334155';
+          const gridStroke = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(148,163,184,0.28)';
+          const boxFill = isDark ? 'rgba(30,41,59,0.92)' : 'rgba(248,250,252,0.94)';
+          const boxStroke = isDark ? '#334155' : '#cbd5e1';
+
+          const allX = [...points.map((p) => p.x), ...linePoints.map((p) => p.x)].filter(Number.isFinite);
+          const allY = [
+            ...points.map((p) => p.y + (cfg.showErrorBars && p.errY ? p.errY : 0)),
+            ...points.map((p) => p.y - (cfg.showErrorBars && p.errY ? p.errY : 0)),
+            ...linePoints.map((p) => p.y)
+          ].filter(Number.isFinite);
+
+          if (allX.length === 0 || allY.length === 0) {
+            return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" height="100%">
+              <rect width="${W}" height="${H}" fill="${bgFill}" />
+              <text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${subFill}" font-family="${cfg.fontFamily}" font-size="14">Insufficient data to render plot</text>
+            </svg>`;
+          }
+
+          let minX = Math.min(...allX), maxX = Math.max(...allX);
+          let minY = Math.min(...allY), maxY = Math.max(...allY);
+          if (minX === maxX) { minX -= 1; maxX += 1; }
+          if (minY === maxY) { minY -= 1; maxY += 1; }
+
+          const padX = (maxX - minX) * 0.07;
+          const padY = (maxY - minY) * 0.11;
+          minX = minX >= 0 && minX - padX < 0 ? 0 : minX - padX;
+          maxX += padX;
+          minY = minY >= 0 && minY - padY < 0 ? 0 : minY - padY;
+          maxY += padY;
+
+          const sx = (x) => margin.left + ((x - minX) / (maxX - minX)) * plotW;
+          const sy = (y) => margin.top + plotH - ((y - minY) / (maxY - minY)) * plotH;
+
+          const fmtTick = (v) => {
+            if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.01)) return v.toExponential(1);
+            return Number(v.toPrecision(3)).toString();
+          };
+
+          let gridSvg = '';
+          const tickFontSize = Math.max(9, Number(cfg.fontSize) - 1);
+
+          for (let i = 0; i <= 5; i++) {
+            const val = minY + ((maxY - minY) * i) / 5;
+            const py = sy(val);
+            if (i > 0) {
+              gridSvg += `<line x1="${margin.left}" y1="${py}" x2="${margin.left + plotW}" y2="${py}" stroke="${gridStroke}" stroke-dasharray="4 4" stroke-width="1" />`;
+            }
+            gridSvg += `<line x1="${margin.left - 5}" y1="${py}" x2="${margin.left}" y2="${py}" stroke="${axisStroke}" stroke-width="1.3" />`;
+            gridSvg += `<text x="${margin.left - 9}" y="${py + 4}" text-anchor="end" fill="${subFill}" font-family="${cfg.fontFamily}" font-size="${tickFontSize}">${fmtTick(val)}</text>`;
+          }
+
+          for (let i = 0; i <= 5; i++) {
+            const val = minX + ((maxX - minX) * i) / 5;
+            const px = sx(val);
+            if (i > 0) {
+              gridSvg += `<line x1="${px}" y1="${margin.top}" x2="${px}" y2="${margin.top + plotH}" stroke="${gridStroke}" stroke-dasharray="4 4" stroke-width="1" />`;
+            }
+            gridSvg += `<line x1="${px}" y1="${margin.top + plotH}" x2="${px}" y2="${margin.top + plotH + 5}" stroke="${axisStroke}" stroke-width="1.3" />`;
+            gridSvg += `<text x="${px}" y="${margin.top + plotH + 19}" text-anchor="middle" fill="${subFill}" font-family="${cfg.fontFamily}" font-size="${tickFontSize}">${fmtTick(val)}</text>`;
+          }
+
+          let lineSvg = '';
+          if (linePoints.length > 1) {
+            const dStr = linePoints
+              .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${sx(p.x).toFixed(2)} ${sy(p.y).toFixed(2)}`)
+              .join(' ');
+            lineSvg = `<path d="${dStr}" fill="none" stroke="${cfg.lineColor}" stroke-width="${cfg.lineWidth}" stroke-linejoin="round" stroke-linecap="round" />`;
+          }
+
+          let ptsSvg = '';
+          points.forEach((p) => {
+            const px = sx(p.x);
+            const py = sy(p.y);
+            if (cfg.showErrorBars && p.errY && p.errY > 0) {
+              const topY = sy(p.y + p.errY);
+              const botY = sy(p.y - p.errY);
+              ptsSvg += `<line x1="${px}" y1="${topY}" x2="${px}" y2="${botY}" stroke="${cfg.pointColor}" stroke-width="1.5" />`;
+              ptsSvg += `<line x1="${px - 4.5}" y1="${topY}" x2="${px + 4.5}" y2="${topY}" stroke="${cfg.pointColor}" stroke-width="1.5" />`;
+              ptsSvg += `<line x1="${px - 4.5}" y1="${botY}" x2="${px + 4.5}" y2="${botY}" stroke="${cfg.pointColor}" stroke-width="1.5" />`;
+            }
+            ptsSvg += `<circle cx="${px}" cy="${py}" r="5" fill="${cfg.pointColor}" stroke="${isDark ? '#0f172a' : '#ffffff'}" stroke-width="1.6" />`;
+            if (cfg.showDataLabels) {
+              const labelOffset = cfg.showErrorBars && p.errY > 0 ? sy(p.y + p.errY) - 6 : py - 9;
+              ptsSvg += `<text x="${px}" y="${labelOffset}" text-anchor="middle" fill="${textFill}" font-family="${cfg.fontFamily}" font-size="${Math.max(8.5, Number(cfg.fontSize) - 2.5)}" font-weight="600">${Number(p.y.toPrecision(3))}</text>`;
+            }
+          });
+
+          let annSvg = '';
+          if (annotations && annotations.length > 0) {
+            const annFont = Math.max(9.5, Number(cfg.fontSize) - 1.5);
+            const lineH = annFont + 5;
+            const maxChars = Math.max(...annotations.map((a) => a.length));
+            const boxW = Math.min(plotW - 24, maxChars * (annFont * 0.58) + 20);
+            const boxH = annotations.length * lineH + 12;
+
+            const descending = points.length > 1 && points[points.length - 1].y < points[0].y;
+            const bx = descending ? margin.left + plotW - boxW - 10 : margin.left + 12;
+            const by = margin.top + 10;
+
+            const linesXml = annotations
+              .map(
+                (line, i) =>
+                  `<text x="${bx + 10}" y="${by + 8 + annFont + i * lineH - 2}" fill="${textFill}" font-family="${cfg.fontFamily}" font-size="${annFont}" font-weight="600">${escapeXml(line)}</text>`
+              )
+              .join('');
+
+            annSvg = `
+              <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="6" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1" />
+              ${linesXml}
+            `;
+          }
+
+          const titleSize = Number(cfg.fontSize) + 2.5;
+          return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" height="100%" class="block">
+            <rect width="${W}" height="${H}" fill="${bgFill}" />
+            ${gridSvg}
+            <polyline points="${margin.left},${margin.top} ${margin.left},${margin.top + plotH} ${margin.left + plotW},${margin.top + plotH}" fill="none" stroke="${axisStroke}" stroke-width="1.6" />
+            <g>${lineSvg}${ptsSvg}</g>
+            ${annSvg}
+            <text x="${margin.left + plotW / 2}" y="24" text-anchor="middle" fill="${textFill}" font-family="${cfg.fontFamily}" font-size="${titleSize}" font-weight="700">${escapeXml(cfg.title)}</text>
+            <text x="${margin.left + plotW / 2}" y="${H - 10}" text-anchor="middle" fill="${textFill}" font-family="${cfg.fontFamily}" font-size="${cfg.fontSize}" font-weight="600">${escapeXml(cfg.xLabel)}</text>
+            <text x="18" y="${margin.top + plotH / 2}" text-anchor="middle" fill="${textFill}" font-family="${cfg.fontFamily}" font-size="${cfg.fontSize}" font-weight="600" transform="rotate(-90 18 ${margin.top + plotH / 2})">${escapeXml(cfg.yLabel)}</text>
+          </svg>`;
+        },
+        [points, linePoints, annotations, cfg, darkMode]
+      );
+
+      const handleExport = (format) => {
+        const scale = Number(cfg.exportScale) || 3;
+        let mode = darkMode ? 'dark' : 'light';
+        if (format === 'png-transparent') mode = 'transparent';
+        if (format === 'jpeg' && mode === 'transparent') mode = 'light';
+
+        const svgString = buildSVGString(mode);
+        const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 620 * scale;
+          canvas.height = 365 * scale;
+          const ctx = canvas.getContext('2d');
+          if (format === 'jpeg') {
+            ctx.fillStyle = mode === 'dark' ? '#0f172a' : '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+
+          const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+          const ext = format === 'jpeg' ? 'jpg' : 'png';
+          const slug = cfg.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+          const link = document.createElement('a');
+          link.download = `${slug || chartId}_${scale}x.${ext}`;
+          link.href = canvas.toDataURL(mime, 0.98);
+          link.click();
+          if (onToast) onToast(`Exported ${cfg.title} (${scale}x ${ext.toUpperCase()})`);
+        };
+        img.src = url;
+      };
+
+      const hasAnySD = points.some((p) => p.errY && p.errY > 0);
+
+      return (
+        <div className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+          {/* Chart Toolbar with Direct Error Bars Tick Box */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50">
+            <label
+              title={hasAnySD ? 'Toggle ± SD Error Bars on Plot' : 'Enter replicate data (n ≥ 2) to generate ± SD error bars'}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                checked={cfg.showErrorBars}
+                onChange={(e) => handleErrorBarCheckbox(e.target.checked)}
+                className="rounded accent-indigo-600 w-3.5 h-3.5 cursor-pointer"
+              />
+              <span>Show Error Bars (± SD)</span>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowCustomizer((v) => !v)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                  showCustomizer
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                Customize
+              </button>
+              <div className="inline-flex rounded-md shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleExport('png-solid')}
+                  title="Download PNG with Background"
+                  className="px-2 py-1 text-xs font-medium rounded-l-md bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExport('png-transparent')}
+                  title="Download Transparent PNG"
+                  className="px-2 py-1 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white border-l border-emerald-500"
+                >
+                  Transp.
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExport('jpeg')}
+                  title="Download High-Res JPEG"
+                  className="px-2 py-1 text-xs font-medium rounded-r-md bg-slate-700 hover:bg-slate-800 text-white border-l border-slate-600"
+                >
+                  JPG
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Collapsible Graph Customizer Drawer */}
+          {showCustomizer && (
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Chart Title</label>
+                <input
+                  type="text"
+                  value={cfg.title}
+                  onChange={(e) => setCfg({ ...cfg, title: e.target.value })}
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">X-Axis Label</label>
+                <input
+                  type="text"
+                  value={cfg.xLabel}
+                  onChange={(e) => setCfg({ ...cfg, xLabel: e.target.value })}
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Y-Axis Label</label>
+                <input
+                  type="text"
+                  value={cfg.yLabel}
+                  onChange={(e) => setCfg({ ...cfg, yLabel: e.target.value })}
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Chart Font</label>
+                <select
+                  value={cfg.fontFamily}
+                  onChange={(e) => setCfg({ ...cfg, fontFamily: e.target.value })}
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                >
+                  {FONT_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-3">
+                <div>
+                  <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Points</label>
+                  <input
+                    type="color"
+                    value={cfg.pointColor}
+                    onChange={(e) => setCfg({ ...cfg, pointColor: e.target.value })}
+                    className="w-8 h-6 rounded cursor-pointer border-0 bg-transparent"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Line</label>
+                  <input
+                    type="color"
+                    value={cfg.lineColor}
+                    onChange={(e) => setCfg({ ...cfg, lineColor: e.target.value })}
+                    className="w-8 h-6 rounded cursor-pointer border-0 bg-transparent"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block font-medium text-slate-600 dark:text-slate-300 mb-1">Width</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="1"
+                    max="6"
+                    value={cfg.lineWidth}
+                    onChange={(e) => setCfg({ ...cfg, lineWidth: Number(e.target.value) || 2 })}
+                    className="w-14 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-medium text-slate-600 dark:text-slate-300">DPI Scale:</label>
+                  <select
+                    value={cfg.exportScale}
+                    onChange={(e) => setCfg({ ...cfg, exportScale: Number(e.target.value) })}
+                    className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
+                  >
+                    <option value={2}>2x (192 DPI)</option>
+                    <option value={3}>3x (300 DPI)</option>
+                    <option value={4}>4x (400 DPI)</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 mt-1.5">
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={cfg.showErrorBars}
+                      onChange={(e) => handleErrorBarCheckbox(e.target.checked)}
+                      className="rounded accent-indigo-600"
+                    />
+                    <span>Error Bars</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={cfg.showDataLabels}
+                      onChange={(e) => setCfg({ ...cfg, showDataLabels: e.target.checked })}
+                      className="rounded accent-indigo-600"
+                    />
+                    <span>Values</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Responsive SVG Viewport */}
+          <div
+            className="w-full aspect-[620/365] bg-white dark:bg-slate-900"
+            dangerouslySetInnerHTML={{ __html: buildSVGString(null) }}
+          />
+        </div>
+      );
+    };
+
+    // ========================================================================
+    // 4. MAIN APPLICATION COMPONENT
+    // ========================================================================
+    function App() {
+      // Global UI & Theme State
+      const [darkMode, setDarkMode] = useState(false);
+      const [appFont, setAppFont] = useState(FONT_OPTIONS[0].value);
+      const [fontSize, setFontSize] = useState(15);
+      const [toastMsg, setToastMsg] = useState('');
+
+      const triggerToast = useCallback((msg) => {
+        setToastMsg(msg);
+        setTimeout(() => setToastMsg(''), 3000);
+      }, []);
+
+      useEffect(() => {
+        document.documentElement.classList.toggle('dark', darkMode);
+      }, [darkMode]);
+
+      // Section 1: Calibration State
+      const [instrument, setInstrument] = useState(PRESETS.plga.instrument);
+      const [signalUnit, setSignalUnit] = useState(PRESETS.plga.signalUnit);
+      const [concUnit, setConcUnit] = useState(PRESETS.plga.concUnit);
+      const [forceOrigin, setForceOrigin] = useState(PRESETS.plga.forceOrigin);
+      const [calibrationRows, setCalibrationRows] = useState(PRESETS.plga.calibration);
+
+      // Section 2: Cumulative Release & Dynamic Replicates State
+      const [initialMass, setInitialMass] = useState(PRESETS.plga.initialMass);
+      const [massUnit, setMassUnit] = useState(PRESETS.plga.massUnit);
+      const [totalVolume, setTotalVolume] = useState(PRESETS.plga.totalVolume);
+      const [sampleVolume, setSampleVolume] = useState(PRESETS.plga.sampleVolume);
+      const [protocol, setProtocol] = useState(PRESETS.plga.protocol);
+      const [timeUnit, setTimeUnit] = useState(PRESETS.plga.timeUnit);
+      const [numReplicates, setNumReplicates] = useState(PRESETS.plga.numReplicates);
+      const [releaseRows, setReleaseRows] = useState(PRESETS.plga.release);
+
+      // Section 3: Dosage Geometry, Multi-Select Additional Models Dropdown & Global Kinetic Error Bars
+      const [geometry, setGeometry] = useState(PRESETS.plga.geometry);
+      const [selectedAdditionalModels, setSelectedAdditionalModels] = useState({
+        hixsonCrowell: false,
+        weibull: false,
+        peppasSahlin: false,
+        bakerLonsdale: false,
+        hopfenberg: false,
+        gompertz: false,
+        logistic: false,
+        makoidBanakar: false
+      });
+      const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
+      const [globalKineticErrorBars, setGlobalKineticErrorBars] = useState(true);
+      const modelDropdownRef = useRef(null);
+
+      // Close multi-select dropdown when clicking outside
+      useEffect(() => {
+        const handleClickOutside = (e) => {
+          if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target)) {
+            setIsModelDropdownOpen(false);
+          }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+      }, []);
+
+      // Preset Loader
+      const loadPreset = (key) => {
+        const p = PRESETS[key];
+        if (!p) return;
+        setInstrument(p.instrument);
+        setSignalUnit(p.signalUnit);
+        setConcUnit(p.concUnit);
+        setForceOrigin(p.forceOrigin);
+        setCalibrationRows(JSON.parse(JSON.stringify(p.calibration)));
+        setInitialMass(p.initialMass);
+        setMassUnit(p.massUnit);
+        setTotalVolume(p.totalVolume);
+        setSampleVolume(p.sampleVolume);
+        setProtocol(p.protocol);
+        setTimeUnit(p.timeUnit);
+        setGeometry(p.geometry);
+        setNumReplicates(p.numReplicates);
+        setReleaseRows(JSON.parse(JSON.stringify(p.release)));
+        triggerToast(`Loaded preset: ${p.name}`);
+      };
+
+      const clearAllTables = () => {
+        setCalibrationRows([
+          { conc: '', r1: '', r2: '', r3: '' },
+          { conc: '', r1: '', r2: '', r3: '' },
+          { conc: '', r1: '', r2: '', r3: '' }
+        ]);
+        setReleaseRows([
+          { time: '0', df: '1', reps: ['', '', '', '', '', ''] },
+          { time: '1', df: '1', reps: ['', '', '', '', '', ''] },
+          { time: '2', df: '1', reps: ['', '', '', '', '', ''] },
+          { time: '4', df: '1', reps: ['', '', '', '', '', ''] }
+        ]);
+        triggerToast('Cleared data tables for fresh experimental input.');
+      };
+
+      // ======================================================================
+      // COMPUTED SECTION 1: CALIBRATION CURVE
+      // ======================================================================
+      const calComputed = useMemo(() => {
+        const rows = calibrationRows.map((r, idx) => {
+          const stats = computeStats([r.r1, r.r2, r.r3]);
+          return { ...r, idx, concNum: parseFloat(r.conc), ...stats };
+        });
+        const points = rows
+          .filter((r) => Number.isFinite(r.concNum) && r.mean !== null)
+          .map((r) => ({ x: r.concNum, y: r.mean, errY: r.sd }));
+        const regression = linearRegression(points, forceOrigin);
+        let linePoints = [];
+        if (regression && points.length >= 2) {
+          const minX = Math.min(0, ...points.map((p) => p.x));
+          const maxX = Math.max(...points.map((p) => p.x)) * 1.05;
+          linePoints = [
+            { x: minX, y: regression.slope * minX + regression.intercept },
+            { x: maxX, y: regression.slope * maxX + regression.intercept }
+          ];
+        }
+        return { rows, points, regression, linePoints };
+      }, [calibrationRows, forceOrigin]);
+
+      // ======================================================================
+      // COMPUTED SECTION 2: REPLICATE-WISE MASS-BALANCE CUMULATIVE RELEASE
+      // ======================================================================
+      const releaseComputed = useMemo(() => {
+        const reg = calComputed.regression;
+        const M0_ug = (parseFloat(initialMass) || 0) * (MASS_TO_UG[massUnit] || 1000);
+        const V0 = parseFloat(totalVolume) || 0;
+        const Vs = protocol === 'returned' ? 0 : parseFloat(sampleVolume) || 0;
+        const concToUgMl = CONC_TO_UG_ML[concUnit] || 1;
+
+        // Sort rows chronologically
+        const sorted = releaseRows
+          .map((row, origIdx) => ({
+            ...row,
+            origIdx,
+            tNum: parseFloat(row.time),
+            dfNum: parseFloat(row.df) || 1
+          }))
+          .sort((a, b) => (Number.isFinite(a.tNum) ? a.tNum : 1e9) - (Number.isFinite(b.tNum) ? b.tNum : 1e9));
+
+        // Maintain cumulative removed drug mass (µg) independently for each replicate 0..5
+        const cumRemovedPerRep = [0, 0, 0, 0, 0, 0];
+
+        const computedRows = sorted.map((row, sIdx) => {
+          if (!reg || Math.abs(reg.slope) < 1e-15 || !Number.isFinite(row.tNum)) {
+            return {
+              ...row,
+              meanConc: null,
+              meanCumUg: null,
+              meanCumPct: null,
+              sdCumPct: 0,
+              repCount: 0
+            };
+          }
+
+          const activeVol =
+            protocol === 'not_replaced'
+              ? Math.max(
+                  0.1,
+                  V0 -
+                    sorted
+                      .slice(0, sIdx)
+                      .filter(
+                        (prev) =>
+                          prev.tNum > 0 &&
+                          prev.reps.slice(0, numReplicates).some((v) => v !== '' && Number.isFinite(parseFloat(v)))
+                      ).length *
+                      Vs
+                )
+              : V0;
+
+          const repConcs = [];
+          const repCumUgs = [];
+          const repCumPcts = [];
+
+          for (let r = 0; r < numReplicates; r++) {
+            const rawVal = row.reps[r];
+            if (rawVal === '' || rawVal === null || rawVal === undefined) continue;
+            const reading = parseFloat(rawVal);
+            if (!Number.isFinite(reading)) continue;
+
+            const rawConc = (reading - reg.intercept) / reg.slope;
+            const sampleConc = row.tNum === 0 && rawConc < 0 ? 0 : Math.max(0, rawConc);
+            const corrConc = sampleConc * row.dfNum;
+            const corrConcUgMl = corrConc * concToUgMl;
+
+            const mediumUg = corrConcUgMl * activeVol;
+            const cumUg = protocol === 'returned' ? mediumUg : mediumUg + cumRemovedPerRep[r];
+
+            if (protocol !== 'returned' && row.tNum > 0 && Vs > 0) {
+              cumRemovedPerRep[r] += corrConcUgMl * Vs;
+            }
+
+            repConcs.push(corrConc);
+            repCumUgs.push(cumUg);
+            if (M0_ug > 0) {
+              repCumPcts.push((cumUg / M0_ug) * 100);
+            }
+          }
+
+          const concStats = computeStats(repConcs);
+          const ugStats = computeStats(repCumUgs);
+          const pctStats = computeStats(repCumPcts);
+
+          return {
+            ...row,
+            meanConc: concStats.mean,
+            meanCumUg: ugStats.mean,
+            meanCumPct: pctStats.mean,
+            sdCumPct: pctStats.sd,
+            repCount: pctStats.count
+          };
+        });
+
+        const validSeries = computedRows
+          .filter((r) => r.meanCumPct !== null && Number.isFinite(r.tNum))
+          .map((r) => ({
+            time: r.tNum,
+            cumPct: r.meanCumPct,
+            sdPct: r.sdCumPct
+          }));
+
+        return { rows: computedRows, validSeries, M0_ug };
+      }, [releaseRows, calComputed.regression, initialMass, massUnit, totalVolume, sampleVolume, protocol, concUnit, numReplicates]);
+
+      // ======================================================================
+      // COMPUTED SECTION 3: ALL 12 KINETIC MODELS + AUTOMATIC BEST-FIT DETECTION
+      // ======================================================================
+      const kineticsComputed = useMemo(() => {
+        const models = fitAll12KineticModels(releaseComputed.validSeries, timeUnit, geometry);
+
+        // Rank all full-profile models (all except Korsmeyer-Peppas subset) by Adjusted R^2
+        const fullModels = Object.values(models).filter((m) => m.id !== 'korsmeyerPeppas');
+        fullModels.sort((a, b) => (Math.abs(b.adjR2 - a.adjR2) > 0.0005 ? b.adjR2 - a.adjR2 : a.aic - b.aic));
+
+        const bestModel = fullModels[0] || null;
+        const secondBestModel = fullModels[1] || null;
+
+        // Check if the overall best model is an Additional model
+        const autoPromotedId = bestModel && bestModel.category === 'additional' ? bestModel.id : null;
+
+        // Visible models = Core 4 + Auto-Promoted Best Fit (if additional) + User-Checked Additional Models
+        const visibleIds = ['zeroOrder', 'firstOrder', 'higuchi', 'korsmeyerPeppas'];
+        if (autoPromotedId && !visibleIds.includes(autoPromotedId)) {
+          visibleIds.push(autoPromotedId);
+        }
+        ADDITIONAL_MODEL_DEFS.forEach((def) => {
+          if (selectedAdditionalModels[def.id] && !visibleIds.includes(def.id)) {
+            visibleIds.push(def.id);
+          }
+        });
+
+        const visibleModels = visibleIds.map((id) => models[id]).filter(Boolean);
+        const rankedVisibleModels = [...visibleModels].sort((a, b) => b.adjR2 - a.adjR2);
+
+        return {
+          models,
+          bestModel,
+          secondBestModel,
+          autoPromotedId,
+          visibleModels,
+          rankedVisibleModels
+        };
+      }, [releaseComputed.validSeries, timeUnit, geometry, selectedAdditionalModels]);
+
+      // ======================================================================
+      // COMPUTED SECTION 4: EXPERT ADVISOR & MANUSCRIPT DRAFT
+      // ======================================================================
+      const expertSummary = useMemo(() => {
+        const series = releaseComputed.validSeries;
+        const { bestModel, secondBestModel, models } = kineticsComputed;
+        const kp = models.korsmeyerPeppas;
+        if (series.length < 3 || !bestModel || !kp) return null;
+
+        const interpTime = (target) => {
+          for (let i = 1; i < series.length; i++) {
+            const p0 = series[i - 1], p1 = series[i];
+            if (p0.cumPct <= target && p1.cumPct >= target && p1.cumPct > p0.cumPct) {
+              const frac = (target - p0.cumPct) / (p1.cumPct - p0.cumPct);
+              return (p0.time + frac * (p1.time - p0.time)).toFixed(2);
+            }
+          }
+          const maxY = Math.max(...series.map((s) => s.cumPct));
+          return maxY < target ? `Not reached (Max ${maxY.toFixed(1)}%)` : 'Immediate';
+        };
+
+        const t25 = interpTime(25);
+        const t50 = interpTime(50);
+        const t80 = interpTime(80);
+        const firstPos = series.find((s) => s.time > 0);
+        const burstPct = firstPos ? firstPos.cumPct : 0;
+        const burstTime = firstPos ? firstPos.time : 0;
+        const maxPt = series[series.length - 1] || { time: 0, cumPct: 0 };
+
+        let auc = 0;
+        for (let i = 1; i < series.length; i++) {
+          auc += 0.5 * (series[i].cumPct + series[i - 1].cumPct) * (series[i].time - series[i - 1].time);
+        }
+        const dePct = maxPt.time > 0 ? (auc / (100 * maxPt.time)) * 100 : 0;
+
+        const mechMap = {
+          zeroOrder: 'drug release proceeds at a constant, concentration-independent rate governed by osmotic pressure, reservoir membrane permeability, or synchronized matrix erosion.',
+          firstOrder: 'the release rate is directly proportional to the remaining drug concentration within the matrix, typical of water-soluble drugs dissolving from porous matrices.',
+          higuchi: 'drug release is predominantly governed by Fickian diffusion through a homogeneous insoluble matrix (square-root-of-time dependency), where the advancing solvent front lengthens the diffusional path over time.',
+          hixsonCrowell: 'release is controlled by continuous changes in surface area and particle diameter due to surface dissolution or uniform matrix erosion.',
+          weibull: 'release follows a multi-phasic sigmoidal or biphasic dissolution profile accurately described by the empirical Weibull shape parameter (β), reflecting heterogeneous particle size distribution or lag-time swelling transitions.',
+          peppasSahlin: 'drug transport results from the coupled contribution of Fickian diffusion (k₁) and polymer chain relaxation/erosion (k₂) across the release timeframe.',
+          bakerLonsdale: 'drug liberation follows spherical matrix diffusion kinetics typical of microcapsules, microspheres, or spherical hydrogel beads.',
+          hopfenberg: 'drug release is governed by heterogeneous surface erosion of the polymer matrix with minimal internal diffusional resistance.',
+          gompertz: 'dissolution follows an asymmetric sigmoidal trajectory characterized by a rapid initial acceleration phase followed by an asymptotic approach to maximum release.',
+          logistic: 'dissolution follows a symmetric sigmoidal profile typical of delayed-release or enteric-coated formulations with a distinct lag phase.',
+          makoidBanakar: 'release kinetics combine power-law diffusion with an exponential decay term accounting for late-stage matrix depletion.'
+        };
+
+        const geomShort = GEOMETRY_RULES[geometry]?.shortName.toLowerCase() || 'spherical';
+        const mechDesc = mechMap[bestModel.id] || 'release is controlled by a combination of diffusion and matrix relaxation.';
+
+        const manuscriptText = `In vitro drug release kinetics (n = ${numReplicates}) were evaluated by fitting the cumulative dissolution profile to pharmaceutical mathematical models, including Zero-Order, First-Order, Higuchi, and Korsmeyer-Peppas equations as well as extended dissolution models. Among all evaluated full-profile models, the release data exhibited the highest correlation with the ${bestModel.name} (${bestModel.fittedEq}; R² = ${bestModel.r2.toFixed(4)}, Adjusted R² = ${bestModel.adjR2.toFixed(4)}, AIC = ${bestModel.aic.toFixed(2)}), outperforming the ${secondBestModel ? secondBestModel.name : 'alternative models'} (Adjusted R² = ${secondBestModel ? secondBestModel.adjR2.toFixed(4) : 'N/A'}). This mechanistic fit demonstrates that ${mechDesc} Furthermore, fitting the initial 60% of the cumulative release curve to the Korsmeyer-Peppas power law yielded a release exponent n = ${kp.nExp.toFixed(3)} (R² = ${kp.r2.toFixed(4)}), which for a ${geomShort} dosage geometry confirms ${kp.mech.toLowerCase()}. The formulation exhibited an initial release of ${burstPct.toFixed(1)}% at ${burstTime} ${timeUnit}, achieved 25%, 50%, and 80% cumulative release at T₂₅% = ${t25}, T₅₀% = ${t50}, and T₈₀% = ${t80} ${String(t80).includes('Not') ? '' : timeUnit}, respectively, and reached ${maxPt.cumPct.toFixed(1)}% total release over ${maxPt.time} ${timeUnit} with a Dissolution Efficiency (DE) of ${dePct.toFixed(1)}%.`;
+
+        return {
+          bestModel,
+          kp,
+          t25,
+          t50,
+          t80,
+          burstPct,
+          burstTime,
+          maxPt,
+          dePct,
+          manuscriptText
+        };
+      }, [releaseComputed.validSeries, kineticsComputed, geometry, numReplicates, timeUnit]);
+
+      // ======================================================================
+      // CSV EXPORT HANDLER
+      // ======================================================================
+      const handleExportCSV = () => {
+        const lines = [];
+        lines.push('=== PHARMKINETICS PRO ANALYTICAL REPORT ===');
+        lines.push(`Instrument,${INSTRUMENTS[instrument].label},Signal Unit,${signalUnit},Conc Unit,${concUnit}`);
+        lines.push('');
+        lines.push('=== SECTION 1: CALIBRATION CURVE (TRIPLICATES) ===');
+        lines.push(`Concentration (${concUnit}),Rep 1,Rep 2,Rep 3,Mean,SD,%RSD`);
+        calComputed.rows.forEach((r) => {
+          lines.push(`${r.conc},${r.r1},${r.r2},${r.r3},${r.mean ?? ''},${r.sd.toFixed(5)},${r.rsd.toFixed(2)}`);
+        });
+        lines.push('');
+        lines.push(`=== SECTION 2: CUMULATIVE RELEASE (n = ${numReplicates} REPLICATES) ===`);
+        lines.push(`Initial Drug,${initialMass} ${massUnit},Total Volume (mL),${totalVolume},Sample Volume (mL),${sampleVolume},Protocol,${protocol}`);
+        const repHeaders = Array.from({ length: numReplicates }, (_, i) => `Rep ${i + 1}`).join(',');
+        lines.push(`Time (${timeUnit}),${repHeaders},DF,Mean Corr Conc (${concUnit}),Mean Cum (ug),Mean Cum Release (%),SD (%)`);
+        releaseComputed.rows.forEach((r) => {
+          const repVals = Array.from({ length: numReplicates }, (_, i) => r.reps[i] ?? '').join(',');
+          lines.push(
+            `${r.time},${repVals},${r.df},${r.meanConc?.toFixed(3) ?? ''},${r.meanCumUg?.toFixed(2) ?? ''},${r.meanCumPct?.toFixed(3) ?? ''},${r.sdCumPct?.toFixed(3) ?? ''}`
+          );
+        });
+        lines.push('');
+        lines.push('=== SECTION 3: KINETIC MODELS COMPARISON ===');
+        lines.push('Model,Equation,Rate Constant,Exponent/Diagnostic,R2,Adjusted R2,RMSE (%),AIC');
+        kineticsComputed.rankedVisibleModels.forEach((m) => {
+          lines.push(`"${m.name}","${m.fittedEq}","${m.rateText}","${m.expText}",${m.r2.toFixed(5)},${m.adjR2.toFixed(5)},${m.rmse.toFixed(4)},${m.aic.toFixed(2)}`);
+        });
+        if (expertSummary) {
+          lines.push('');
+          lines.push('=== SECTION 4: EXPERT PUBLICATION SUMMARY ===');
+          lines.push(`"${expertSummary.manuscriptText.replace(/"/g, '""')}"`);
+        }
+
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `PharmKinetics_Report_${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        triggerToast('Exported complete analytical report to CSV.');
+      };
+
+      const selectedAdditionalCount = Object.values(selectedAdditionalModels).filter(Boolean).length;
+
+      // ======================================================================
+      // RENDER UI
+      // ======================================================================
+      return (
+        <div style={{ fontFamily: appFont, fontSize: `${fontSize}px` }} className="min-h-screen pb-20">
+          {/* Toast Feedback */}
+          {toastMsg && (
+            <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-sm font-medium shadow-xl border border-slate-700">
+              <span className="text-emerald-400 font-bold">✓</span>
+              <span>{toastMsg}</span>
+            </div>
+          )}
+
+          {/* ==================================================================
+              STICKY HEADER & GLOBAL APPEARANCE TOOLBAR
+             ================================================================== */}
+          <header className="sticky top-0 z-40 backdrop-blur-md bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 shadow-xs">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              {/* Brand */}
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-gradient-to-br from-indigo-600 to-emerald-600 text-white shadow-md shrink-0">
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 3h6m-5 0v5.172a2 2 0 01-.586 1.414l-4.828 4.828A2 2 0 004 15.828V19a2 2 0 002 2h12a2 2 0 002-2v-3.172a2 2 0 00-.586-1.414l-4.828-4.828A2 2 0 0114 8.172V3" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                      PharmKinetics Pro
+                    </h1>
+                    <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                      In Vitro Release &amp; Kinetics Suite
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Analytical Calibration &bull; Replicate Mass-Balance Release &bull; 12-Model Kinetic Engine
+                  </p>
+                </div>
+              </div>
+
+              {/* Global Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Literature Presets */}
+                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <select
+                    aria-label="Literature Dataset Presets"
+                    defaultValue="plga"
+                    onChange={(e) => loadPreset(e.target.value)}
+                    className="text-xs font-medium bg-transparent text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[210px] sm:max-w-[260px]"
+                  >
+                    <option value="plga">Preset: PLGA Nanoparticles (Triplicate)</option>
+                    <option value="osmotic">Preset: Osmotic Pump Zero-Order (HPLC)</option>
+                    <option value="sigmoidalWeibull">Preset: Enteric Pellets (Weibull Auto-Fit)</option>
+                  </select>
+                </div>
+
+                {/* Font Family */}
+                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Aa</span>
+                  <select
+                    aria-label="Global Font Family"
+                    value={appFont}
+                    onChange={(e) => setAppFont(e.target.value)}
+                    className="text-xs font-medium bg-transparent text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    {FONT_OPTIONS.map((f) => (
+                      <option key={f.value} value={f.value}>
+                        {f.label.split(' ')[0]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Font Size Slider */}
+                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <input
+                    type="range"
+                    min="12"
+                    max="18"
+                    value={fontSize}
+                    onChange={(e) => setFontSize(Number(e.target.value))}
+                    className="w-16 accent-indigo-600 cursor-pointer"
+                    title="Global Font Size"
+                  />
+                  <span className="text-xs font-mono text-slate-600 dark:text-slate-300">{fontSize}px</span>
+                </div>
+
+                {/* Clear Data */}
+                <button
+                  type="button"
+                  onClick={clearAllTables}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-700 dark:text-slate-300 hover:text-rose-600 border border-slate-200 dark:border-slate-700 transition-colors"
+                >
+                  <span>Reset</span>
+                </button>
+
+                {/* Export CSV */}
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors"
+                >
+                  <span>Export CSV</span>
+                </button>
+
+                {/* Dark / Light Mode Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setDarkMode((d) => !d)}
+                  aria-label="Toggle Dark Mode"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-amber-300 border border-slate-200 dark:border-slate-700 transition-colors"
+                >
+                  {darkMode ? '☀️ Light' : '🌙 Dark'}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* ==================================================================
+              MAIN WORKSPACE
+             ================================================================== */}
+          <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-8">
+            {/* ================================================================
+                SECTION 1: ANALYTICAL STANDARD CALIBRATION CURVE (TRIPLICATES)
+               ================================================================ */}
+            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/40 dark:from-indigo-950/30 dark:via-slate-900 dark:to-emerald-950/20 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-600 text-white font-bold text-sm">
+                    1
+                  </span>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      Analytical Standard Calibration Curve (Triplicates)
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Select analytical instrument, enter triplicate standards, and compute ICH Q2(R1) regression metrics
+                    </p>
+                  </div>
+                </div>
+
+                {/* Instrument & Unit Selectors */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Method:</span>
+                    <select
+                      value={instrument}
+                      onChange={(e) => {
+                        const inst = e.target.value;
+                        setInstrument(inst);
+                        setSignalUnit(INSTRUMENTS[inst].defaultUnit);
+                      }}
+                      className="font-semibold text-indigo-700 dark:text-indigo-300 bg-transparent focus:outline-none"
+                    >
+                      {Object.entries(INSTRUMENTS).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Signal Unit:</span>
+                    <select
+                      value={signalUnit}
+                      onChange={(e) => setSignalUnit(e.target.value)}
+                      className="font-semibold text-slate-800 dark:text-slate-200 bg-transparent focus:outline-none"
+                    >
+                      {INSTRUMENTS[instrument].options.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Conc. Unit:</span>
+                    <select
+                      value={concUnit}
+                      onChange={(e) => setConcUnit(e.target.value)}
+                      className="font-semibold text-emerald-700 dark:text-emerald-400 bg-transparent focus:outline-none"
+                    >
+                      <option value="ug/mL">µg/mL</option>
+                      <option value="ng/mL">ng/mL</option>
+                      <option value="mg/mL">mg/mL</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left 7 Cols: Triplicate Table + Regression Metrics */}
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                          <th className="py-2.5 px-2.5 font-semibold">Conc ({concUnit})</th>
+                          <th className="py-2.5 px-2 font-semibold">Rep 1</th>
+                          <th className="py-2.5 px-2 font-semibold">Rep 2</th>
+                          <th className="py-2.5 px-2 font-semibold">Rep 3</th>
+                          <th className="py-2.5 px-2.5 font-semibold text-right bg-indigo-50/50 dark:bg-indigo-950/30">Mean</th>
+                          <th className="py-2.5 px-2 font-semibold text-right">&plusmn; SD</th>
+                          <th className="py-2.5 px-2 font-semibold text-right">%RSD</th>
+                          <th className="py-2.5 px-2 text-center w-8"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {calComputed.rows.map((r) => (
+                          <tr key={r.idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                step="any"
+                                value={r.conc}
+                                onChange={(e) => {
+                                  const next = [...calibrationRows];
+                                  next[r.idx] = { ...next[r.idx], conc: e.target.value };
+                                  setCalibrationRows(next);
+                                }}
+                                className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 font-semibold text-slate-900 dark:text-white"
+                              />
+                            </td>
+                            {['r1', 'r2', 'r3'].map((field) => (
+                              <td key={field} className="p-1.5">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={r[field]}
+                                  onChange={(e) => {
+                                    const next = [...calibrationRows];
+                                    next[r.idx] = { ...next[r.idx], [field]: e.target.value };
+                                    setCalibrationRows(next);
+                                  }}
+                                  className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950"
+                                />
+                              </td>
+                            ))}
+                            <td className="py-1.5 px-2.5 text-right font-mono font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50/30 dark:bg-indigo-950/20">
+                              {r.mean !== null ? r.mean.toFixed(4) : '—'}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-600 dark:text-slate-400">
+                              {r.count > 1 ? r.sd.toFixed(4) : '—'}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono">
+                              {r.count > 1 ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                                    r.rsd <= 2
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                      : r.rsd <= 5
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                      : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {r.rsd.toFixed(2)}%
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="p-1.5 text-center">
+                              <button
+                                type="button"
+                                disabled={calibrationRows.length <= 2}
+                                onClick={() => setCalibrationRows(calibrationRows.filter((_, i) => i !== r.idx))}
+                                className="text-slate-400 hover:text-rose-600 disabled:opacity-30 font-bold px-1"
+                              >
+                                &times;
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setCalibrationRows([...calibrationRows, { conc: '', r1: '', r2: '', r3: '' }])}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
+                    >
+                      <span>+ Add Standard Concentration</span>
+                    </button>
+
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={forceOrigin}
+                        onChange={(e) => setForceOrigin(e.target.checked)}
+                        className="rounded accent-indigo-600"
+                      />
+                      <span>Force Regression Through Origin (y = mx)</span>
+                    </label>
+                  </div>
+
+                  {/* ICH Q2(R1) Regression Cards */}
+                  {calComputed.regression ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Calibration Equation</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+                          y = {calComputed.regression.slope.toFixed(4)}x{' '}
+                          {calComputed.regression.forceOrigin
+                            ? ''
+                            : `${calComputed.regression.intercept >= 0 ? '+' : '-'} ${Math.abs(
+                                calComputed.regression.intercept
+                              ).toFixed(4)}`}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">R² / Adjusted R²</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-0.5">
+                          {calComputed.regression.r2.toFixed(5)} / {calComputed.regression.adjR2.toFixed(5)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Pearson r / Std Error (Sy/x)</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-slate-800 dark:text-slate-200 mt-0.5">
+                          {calComputed.regression.pearsonR.toFixed(5)} / {calComputed.regression.syx.toFixed(4)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Slope (m) / Intercept (c)</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-slate-800 dark:text-slate-200 mt-0.5">
+                          {calComputed.regression.slope.toFixed(4)} / {calComputed.regression.intercept.toFixed(4)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">ICH LOD (3.3·Sy/x / m)</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-slate-800 dark:text-slate-200 mt-0.5">
+                          {calComputed.regression.lod.toFixed(4)} {concUnit}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">ICH LOQ (10·Sy/x / m)</div>
+                        <div className="text-xs sm:text-sm font-bold font-mono text-slate-800 dark:text-slate-200 mt-0.5">
+                          {calComputed.regression.loq.toFixed(4)} {concUnit}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                      Enter at least 2 valid standard concentrations and detector readings to compute calibration parameters.
+                    </div>
+                  )}
+                </div>
+
+                {/* Right 5 Cols: Calibration Curve Figure */}
+                <div className="lg:col-span-5">
+                  <PublicationChart
+                    chartId="calibration_curve"
+                    defaultTitle={`${INSTRUMENTS[instrument].label.split(' ')[0]} Calibration Curve`}
+                    defaultXLabel={`Concentration (${concUnit})`}
+                    defaultYLabel={signalUnit}
+                    points={calComputed.points}
+                    linePoints={calComputed.linePoints}
+                    annotations={
+                      calComputed.regression
+                        ? [
+                            `y = ${calComputed.regression.slope.toFixed(4)}x ${
+                              calComputed.regression.forceOrigin
+                                ? ''
+                                : `${calComputed.regression.intercept >= 0 ? '+' : '-'} ${Math.abs(
+                                    calComputed.regression.intercept
+                                  ).toFixed(4)}`
+                            }`,
+                            `R² = ${calComputed.regression.r2.toFixed(5)} | Adj. R² = ${calComputed.regression.adjR2.toFixed(5)}`,
+                            `LOD = ${calComputed.regression.lod.toFixed(3)} ${concUnit}`
+                          ]
+                        : []
+                    }
+                    darkMode={darkMode}
+                    defaultPointColor="#4f46e5"
+                    defaultLineColor="#10b981"
+                    onToast={triggerToast}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* ================================================================
+                SECTION 2: CUMULATIVE DRUG RELEASE CALCULATOR (DYNAMIC REPLICATES)
+               ================================================================ */}
+            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-emerald-50/70 via-white to-indigo-50/40 dark:from-emerald-950/30 dark:via-slate-900 dark:to-indigo-950/20 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 text-white font-bold text-sm">
+                    2
+                  </span>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      Cumulative Drug Release Calculator (Exact Mass Balance)
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Select replicate count (n = 1–6), enter detector readings, and compute Mean Cum. % Release ± SD
+                    </p>
+                  </div>
+                </div>
+
+                {/* Replicates Selector + Time Unit Selector */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 shadow-2xs">
+                    <span className="text-slate-600 dark:text-slate-300 font-semibold">Replicates (n):</span>
+                    <select
+                      aria-label="Number of Replicates"
+                      value={numReplicates}
+                      onChange={(e) => setNumReplicates(Number(e.target.value))}
+                      className="font-bold text-emerald-700 dark:text-emerald-400 bg-transparent focus:outline-none cursor-pointer"
+                    >
+                      <option value={1}>n = 1 (Single)</option>
+                      <option value={2}>n = 2 (Duplicate)</option>
+                      <option value={3}>n = 3 (Triplicate)</option>
+                      <option value={4}>n = 4 (Quadruplicate)</option>
+                      <option value={5}>n = 5 (Quintuplicate)</option>
+                      <option value={6}>n = 6 (Sextuplicate)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Time Unit:</span>
+                    <select
+                      value={timeUnit}
+                      onChange={(e) => setTimeUnit(e.target.value)}
+                      className="font-semibold text-indigo-700 dark:text-indigo-300 bg-transparent focus:outline-none cursor-pointer"
+                    >
+                      <option value="hours">Hours (h)</option>
+                      <option value="min">Minutes (min)</option>
+                      <option value="days">Days (d)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-5">
+                {/* Experimental Parameters Bar */}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5 text-xs">
+                  <div className="lg:col-span-3">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Initial Drug Amount (M₀)</label>
+                    <div className="flex rounded-lg overflow-hidden border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950">
+                      <input
+                        type="number"
+                        step="any"
+                        value={initialMass}
+                        onChange={(e) => setInitialMass(e.target.value)}
+                        className="w-full px-2.5 py-1.5 font-semibold text-slate-900 dark:text-white focus:outline-none bg-transparent"
+                      />
+                      <select
+                        value={massUnit}
+                        onChange={(e) => setMassUnit(e.target.value)}
+                        className="px-2 py-1.5 bg-slate-100 dark:bg-slate-800 border-l border-slate-300 dark:border-slate-600 font-semibold text-indigo-700 dark:text-indigo-300 focus:outline-none"
+                      >
+                        <option value="mg">mg</option>
+                        <option value="ug">µg</option>
+                        <option value="ng">ng</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Medium Vol V₀ (mL)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={totalVolume}
+                      onChange={(e) => setTotalVolume(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 font-semibold text-slate-900 dark:text-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Aliquot Vol V<sub>s</sub> (mL)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      disabled={protocol === 'returned'}
+                      value={protocol === 'returned' ? '0' : sampleVolume}
+                      onChange={(e) => setSampleVolume(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 font-semibold text-slate-900 dark:text-white focus:outline-none disabled:opacity-40"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 lg:col-span-5">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Sampling &amp; Volume Replacement Protocol</label>
+                    <select
+                      value={protocol}
+                      onChange={(e) => setProtocol(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 font-semibold text-emerald-700 dark:text-emerald-400 focus:outline-none"
+                    >
+                      <option value="replaced">Aliquot Removed &amp; Replaced with Fresh Media (V_s)</option>
+                      <option value="not_replaced">Aliquot Removed &amp; NOT Replaced (Volume Depletion)</option>
+                      <option value="returned">Sample Returned / In-Situ Probe (No Volume Loss)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Active Mass-Balance Formula Banner */}
+                <div className="px-3.5 py-2 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold">Active Mass-Balance Equation (per replicate): </span>
+                    <code className="font-mono font-bold">
+                      {protocol === 'replaced'
+                        ? 'Mt = Ct·DF·V₀ + Σ(Ci·DF·Vs)'
+                        : protocol === 'not_replaced'
+                        ? 'Mt = Ct·DF·(V₀ − k·Vs) + Σ(Ci·DF·Vs)'
+                        : 'Mt = Ct·DF·V₀ (In-Situ / Returned)'}
+                    </code>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                    M₀ = {releaseComputed.M0_ug.toLocaleString()} µg &bull; n = {numReplicates}
+                  </span>
+                </div>
+
+                {/* Dynamic Replicate Table + Cumulative Release Chart */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  {/* Left 7 Cols: Dynamic Replicate Input Table */}
+                  <div className="lg:col-span-7 space-y-3">
+                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                            <th className="py-2.5 px-2 font-semibold whitespace-nowrap">Time ({timeUnit})</th>
+                            {Array.from({ length: numReplicates }, (_, i) => (
+                              <th key={i} className="py-2.5 px-1.5 font-semibold whitespace-nowrap">
+                                R{i + 1}
+                              </th>
+                            ))}
+                            <th className="py-2.5 px-1.5 font-semibold text-center">DF</th>
+                            <th className="py-2.5 px-2 font-semibold text-right whitespace-nowrap">
+                              Mean Conc ({concUnit})
+                            </th>
+                            <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap bg-emerald-50/60 dark:bg-emerald-950/30">
+                              Cum. % Release {numReplicates > 1 ? '(± SD)' : ''}
+                            </th>
+                            <th className="py-2.5 px-1.5 text-center w-8"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {releaseComputed.rows.map((r) => (
+                            <tr key={r.origIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="p-1.5">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={r.time}
+                                  onChange={(e) => {
+                                    const next = [...releaseRows];
+                                    next[r.origIdx] = { ...next[r.origIdx], time: e.target.value };
+                                    setReleaseRows(next);
+                                  }}
+                                  className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 font-semibold"
+                                />
+                              </td>
+                              {Array.from({ length: numReplicates }, (_, repIdx) => (
+                                <td key={repIdx} className="p-1.5">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    placeholder={`R${repIdx + 1}`}
+                                    value={r.reps[repIdx] ?? ''}
+                                    onChange={(e) => {
+                                      const next = [...releaseRows];
+                                      const nextReps = [...next[r.origIdx].reps];
+                                      nextReps[repIdx] = e.target.value;
+                                      next[r.origIdx] = { ...next[r.origIdx], reps: nextReps };
+                                      setReleaseRows(next);
+                                    }}
+                                    className="w-20 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950"
+                                  />
+                                </td>
+                              ))}
+                              <td className="p-1.5">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="1"
+                                  value={r.df}
+                                  onChange={(e) => {
+                                    const next = [...releaseRows];
+                                    next[r.origIdx] = { ...next[r.origIdx], df: e.target.value };
+                                    setReleaseRows(next);
+                                  }}
+                                  className="w-12 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 text-center"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono text-slate-700 dark:text-slate-300">
+                                {r.meanConc !== null ? r.meanConc.toFixed(2) : '—'}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50/30 dark:bg-emerald-950/20 whitespace-nowrap">
+                                {r.meanCumPct !== null ? (
+                                  <>
+                                    <span>{r.meanCumPct.toFixed(2)}%</span>
+                                    {r.repCount > 1 && (
+                                      <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                        &plusmn;{r.sdCumPct.toFixed(2)}%
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td className="p-1.5 text-center">
+                                <button
+                                  type="button"
+                                  disabled={releaseRows.length <= 2}
+                                  onClick={() => setReleaseRows(releaseRows.filter((_, i) => i !== r.origIdx))}
+                                  className="text-slate-400 hover:text-rose-600 disabled:opacity-30 font-bold px-1"
+                                >
+                                  &times;
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lastT = parseFloat(releaseRows[releaseRows.length - 1]?.time) || 0;
+                        setReleaseRows([...releaseRows, { time: String(lastT + 2), df: '1', reps: ['', '', '', '', '', ''] }]);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors"
+                    >
+                      <span>+ Add Sampling Timepoint</span>
+                    </button>
+                  </div>
+
+                  {/* Right 5 Cols: Cumulative Release Plot */}
+                  <div className="lg:col-span-5">
+                    <PublicationChart
+                      chartId="cumulative_release_profile"
+                      defaultTitle="In Vitro Cumulative Drug Release Profile"
+                      defaultXLabel={`Time (${timeUnit})`}
+                      defaultYLabel="Cumulative Drug Release (%)"
+                      points={releaseComputed.validSeries.map((s) => ({
+                        x: s.time,
+                        y: s.cumPct,
+                        errY: s.sdPct
+                      }))}
+                      linePoints={releaseComputed.validSeries.map((s) => ({
+                        x: s.time,
+                        y: s.cumPct
+                      }))}
+                      annotations={
+                        expertSummary
+                          ? [
+                              `Max Release: ${expertSummary.maxPt.cumPct.toFixed(1)}% (${expertSummary.maxPt.time} ${timeUnit})`,
+                              `T₅₀%: ${expertSummary.t50} ${String(expertSummary.t50).includes('Not') ? '' : timeUnit}`,
+                              `Dissolution Eff. (DE): ${expertSummary.dePct.toFixed(1)}%`
+                            ]
+                          : []
+                      }
+                      darkMode={darkMode}
+                      defaultPointColor="#059669"
+                      defaultLineColor="#4f46e5"
+                      onToast={triggerToast}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* ================================================================
+                SECTION 3: MATHEMATICAL DRUG RELEASE KINETICS MODELING
+               ================================================================ */}
+            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-visible">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-indigo-50/70 via-white to-purple-50/40 dark:from-indigo-950/30 dark:via-slate-900 dark:to-purple-950/20 rounded-t-2xl flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-600 text-white font-bold text-sm">
+                    3
+                  </span>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      Mathematical Drug Release Kinetics Modeling
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Core 4 models shown by default; best-fitting additional models auto-appear &amp; can be toggled via dropdown
+                    </p>
+                  </div>
+                </div>
+
+                {/* Expanded 8-Geometry Dosage Form Dropdown */}
+                <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-3 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-700 text-xs shadow-2xs">
+                  <span className="text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">Dosage Geometry:</span>
+                  <select
+                    aria-label="Dosage Form Geometry"
+                    value={geometry}
+                    onChange={(e) => setGeometry(e.target.value)}
+                    className="font-bold text-indigo-700 dark:text-indigo-300 bg-transparent focus:outline-none cursor-pointer max-w-[230px] sm:max-w-[330px]"
+                  >
+                    {Object.entries(GEOMETRY_RULES).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-6">
+                {/* Section 3 Control Bar: Multi-Select Additional Models Dropdown + Global Error Bar Checkbox */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {/* Multi-Select Checkbox Dropdown */}
+                    <div ref={modelDropdownRef} className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setIsModelDropdownOpen((o) => !o)}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors"
+                      >
+                        <span>Additional Literature Models ({selectedAdditionalCount}/8)</span>
+                        <span>{isModelDropdownOpen ? '▲' : '▼'}</span>
+                      </button>
+
+                      {isModelDropdownOpen && (
+                        <div className="absolute left-0 mt-2 w-80 sm:w-96 z-50 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2.5">
+                          <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                            <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                              Select Additional Kinetic Models
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const allOn = {};
+                                  ADDITIONAL_MODEL_DEFS.forEach((d) => (allOn[d.id] = true));
+                                  setSelectedAdditionalModels(allOn);
+                                }}
+                                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                              >
+                                Select All
+                              </button>
+                              <span className="text-slate-300">|</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const allOff = {};
+                                  ADDITIONAL_MODEL_DEFS.forEach((d) => (allOff[d.id] = false));
+                                  setSelectedAdditionalModels(allOff);
+                                }}
+                                className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 hover:underline"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="max-h-64 overflow-y-auto space-y-1 pr-1">
+                            {ADDITIONAL_MODEL_DEFS.map((mDef) => {
+                              const checked = !!selectedAdditionalModels[mDef.id];
+                              const modelStats = kineticsComputed.models[mDef.id];
+                              const isAutoBest = kineticsComputed.autoPromotedId === mDef.id;
+                              return (
+                                <label
+                                  key={mDef.id}
+                                  className="flex items-center justify-between gap-2 p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-xs"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked || isAutoBest}
+                                      disabled={isAutoBest}
+                                      onChange={(e) =>
+                                        setSelectedAdditionalModels((prev) => ({
+                                          ...prev,
+                                          [mDef.id]: e.target.checked
+                                        }))
+                                      }
+                                      className="rounded accent-indigo-600 w-3.5 h-3.5"
+                                    />
+                                    <span className="font-medium text-slate-800 dark:text-slate-200">{mDef.label}</span>
+                                  </div>
+                                  {modelStats && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+                                      R²={modelStats.r2.toFixed(3)}
+                                    </span>
+                                  )}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Auto-Promoted Best-Fit Notification Pill */}
+                    {kineticsComputed.autoPromotedId && kineticsComputed.bestModel && (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                        <span>✨ Auto-Detected Best Fit: {kineticsComputed.bestModel.name}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Global Error Bars Tick Box for All Kinetic Plots */}
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer bg-white dark:bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={globalKineticErrorBars}
+                      onChange={(e) => setGlobalKineticErrorBars(e.target.checked)}
+                      className="rounded accent-indigo-600 w-3.5 h-3.5"
+                    />
+                    <span>Show Error Bars on All Kinetic Graphs</span>
+                  </label>
+                </div>
+
+                {/* Grid of Kinetic Model Cards + Plots */}
+                {kineticsComputed.visibleModels.length > 0 ? (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      {kineticsComputed.visibleModels.map((m, idx) => {
+                        const isBest = kineticsComputed.bestModel && kineticsComputed.bestModel.id === m.id;
+                        const isAutoPromoted = kineticsComputed.autoPromotedId === m.id;
+                        const colors = [
+                          { pt: '#4f46e5', ln: '#10b981' },
+                          { pt: '#0284c7', ln: '#f59e0b' },
+                          { pt: '#059669', ln: '#6366f1' },
+                          { pt: '#9333ea', ln: '#ec4899' },
+                          { pt: '#d97706', ln: '#2563eb' },
+                          { pt: '#dc2626', ln: '#0d9488' }
+                        ];
+                        const c = colors[idx % colors.length];
+
+                        return (
+                          <div
+                            key={m.id}
+                            className={`rounded-2xl border p-4 space-y-3 ${
+                              isBest
+                                ? 'border-emerald-500 dark:border-emerald-500/80 bg-emerald-50/20 dark:bg-emerald-950/15 shadow-md'
+                                : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/60'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">{m.name}</h3>
+                                  {isAutoPromoted ? (
+                                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
+                                      ✨ Auto-Detected Best Fit
+                                    </span>
+                                  ) : isBest ? (
+                                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
+                                      ★ Best Fit
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">{m.equationFormula}</p>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-xs text-slate-500 dark:text-slate-400">R² = </span>
+                                <span className="text-sm font-bold font-mono text-indigo-700 dark:text-indigo-300">
+                                  {m.r2.toFixed(4)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                              <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                                <span className="block text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Rate / Scale Constant
+                                </span>
+                                <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{m.rateText}</span>
+                              </div>
+                              <div className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                                <span className="block text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Exponent / Diagnostic
+                                </span>
+                                <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{m.expText}</span>
+                              </div>
+                            </div>
+
+                            {m.badge && (
+                              <div className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 px-2.5 py-1 rounded border border-indigo-200 dark:border-indigo-800/60">
+                                {m.badge}
+                              </div>
+                            )}
+
+                            <PublicationChart
+                              chartId={`kin_${m.id}`}
+                              defaultTitle={`${m.name} Fit`}
+                              defaultXLabel={m.xLabel}
+                              defaultYLabel={m.yLabel}
+                              points={m.points}
+                              linePoints={m.curve}
+                              annotations={[
+                                m.fittedEq,
+                                `R² = ${m.r2.toFixed(4)} | Adj. R² = ${m.adjR2.toFixed(4)}`,
+                                m.rateText
+                              ]}
+                              darkMode={darkMode}
+                              defaultPointColor={c.pt}
+                              defaultLineColor={c.ln}
+                              externalShowErrorBars={globalKineticErrorBars}
+                              onToast={triggerToast}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Master Model Comparison Table */}
+                    <div className="pt-2 space-y-2.5">
+                      <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                        Master Model Comparison Matrix (Ranked by Adjusted R² &amp; AIC)
+                      </h3>
+                      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                        <table className="w-full text-xs text-left border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                              <th className="py-2.5 px-3 font-semibold">Model Name</th>
+                              <th className="py-2.5 px-3 font-semibold">Linearized / Fitted Equation</th>
+                              <th className="py-2.5 px-3 font-semibold">Rate Constant(s)</th>
+                              <th className="py-2.5 px-3 font-semibold">Exponent / Diagnostic</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">R²</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">Adj. R²</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">RMSE (%)</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">AIC</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                            {kineticsComputed.rankedVisibleModels.map((m) => {
+                              const isBest = kineticsComputed.bestModel && kineticsComputed.bestModel.id === m.id;
+                              return (
+                                <tr
+                                  key={m.id}
+                                  className={
+                                    isBest
+                                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 font-medium'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                  }
+                                >
+                                  <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
+                                    {m.name}{' '}
+                                    {isBest && (
+                                      <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-600 text-white">
+                                        BEST
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                                    {m.fittedEq}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-[11px]">{m.rateText}</td>
+                                  <td className="py-2.5 px-3 font-mono text-[11px]">{m.expText}</td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                    {m.r2.toFixed(4)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono">{m.adjR2.toFixed(4)}</td>
+                                  <td className="py-2.5 px-3 text-right font-mono">{m.rmse.toFixed(3)}</td>
+                                  <td className="py-2.5 px-3 text-right font-mono">
+                                    {Number.isFinite(m.aic) ? m.aic.toFixed(2) : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                    Enter at least 3 valid cumulative release timepoints above to compute mathematical kinetic models.
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* ================================================================
+                SECTION 4: EXPERT PUBLICATION ADVISOR & MANUSCRIPT GENERATOR
+               ================================================================ */}
+            {expertSummary && (
+              <section className="rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border border-indigo-500/30 shadow-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-indigo-500/20 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-white">
+                      Expert Publication Advisor &amp; Mechanistic Interpretation
+                    </h2>
+                    <p className="text-xs text-indigo-200/80">
+                      Automated pharmacokinetic synthesis &amp; ready-to-cite manuscript Results &amp; Discussion text
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(expertSummary.manuscriptText);
+                      } else {
+                        const ta = document.createElement('textarea');
+                        ta.value = expertSummary.manuscriptText;
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(ta);
+                      }
+                      triggerToast('Copied publication-ready paragraph to clipboard!');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-slate-950 shadow-md transition-colors"
+                  >
+                    <span>Copy Manuscript Text</span>
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
+                      <div className="text-[11px] uppercase tracking-wider text-indigo-300">Best-Fit Kinetic Model</div>
+                      <div className="text-sm sm:text-base font-bold text-emerald-400 mt-1">
+                        {expertSummary.bestModel.name}
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5 font-mono">
+                        Adj. R² = {expertSummary.bestModel.adjR2.toFixed(4)} | AIC = {expertSummary.bestModel.aic.toFixed(1)}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
+                      <div className="text-[11px] uppercase tracking-wider text-indigo-300">Transport Mechanism (n)</div>
+                      <div className="text-sm sm:text-base font-bold text-amber-300 mt-1 font-mono">
+                        n = {expertSummary.kp.nExp.toFixed(3)}
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5">
+                        {expertSummary.kp.mech} ({GEOMETRY_RULES[geometry].shortName})
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
+                      <div className="text-[11px] uppercase tracking-wider text-indigo-300">Dissolution Milestones</div>
+                      <div className="text-xs sm:text-sm font-bold text-white mt-1 font-mono">
+                        T₅₀%: {expertSummary.t50} {String(expertSummary.t50).includes('Not') ? '' : timeUnit}
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5 font-mono">
+                        T₂₅%: {expertSummary.t25} | T₈₀%: {expertSummary.t80}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
+                      <div className="text-[11px] uppercase tracking-wider text-indigo-300">Burst &amp; Efficiency</div>
+                      <div className="text-sm sm:text-base font-bold text-sky-300 mt-1 font-mono">
+                        {expertSummary.burstPct.toFixed(1)}%{' '}
+                        <span className="text-xs font-normal text-slate-400">
+                          at {expertSummary.burstTime} {timeUnit}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5 font-mono">
+                        Dissolution Eff. (DE): {expertSummary.dePct.toFixed(1)}%
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/75 border border-indigo-400/25 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-indigo-300 font-semibold">
+                      <span>Publication-Ready Results &amp; Discussion Paragraph</span>
+                      <span className="text-[11px] text-slate-400">Ready for peer-reviewed manuscript</span>
+                    </div>
+                    <p className="text-xs sm:text-sm leading-relaxed text-slate-100 select-all">
+                      {expertSummary.manuscriptText}
+                    </p>
+                  </div>
+                </div>
+              </section>
+            )}
+          </main>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
